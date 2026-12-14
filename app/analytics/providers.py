@@ -86,19 +86,51 @@ def infer_provider(model: str | None) -> str:
 class ResponseInfo:
     usage: TokenUsage
     response_model: str | None
+    # Normalized billing tier: standard | flex | priority | batch | offpeak |
+    # provisioned (prepaid capacity, not billed per token) | None (not reported).
+    service_tier: str | None = None
+
+
+def _enum_value(value: Any) -> str:
+    value = getattr(value, "value", value)
+    return str(value).strip() if value is not None else ""
+
+
+def normalize_service_tier(service_tier: Any = None, traffic_type: Any = None) -> str | None:
+    """One tier name from a provider's service tier and/or Gemini traffic type."""
+    traffic = _enum_value(traffic_type).upper()
+    if "PROVISIONED" in traffic:
+        return "provisioned"
+    tier = _enum_value(service_tier).lower()
+    if tier.startswith("servicetier."):
+        tier = tier.split(".", 1)[1]
+    if tier in {"default", "on_demand"}:
+        tier = "standard"
+    if tier and tier not in {"unspecified", "service_tier_unspecified", "auto", "none"}:
+        return tier
+    for marker, name in (("PRIORITY", "priority"), ("FLEX", "flex"), ("OFFPEAK", "offpeak"), ("ON_DEMAND", "standard")):
+        if marker in traffic:
+            return name
+    return None
 
 
 # --------------------------------------------------------------------------- usage readers
 
 
 def usage_from_genai(meta: Any) -> TokenUsage:
-    """google-genai ``usage_metadata``: prompt includes cached; thoughts are separate."""
+    """google-genai ``usage_metadata``.
+
+    The prompt count includes cached tokens. Thinking tokens and tool-use prompt
+    tokens (input fed back from tool calls) are reported separately; tool-use
+    tokens are billed as input.
+    """
     if meta is None:
         return TokenUsage()
     prompt = _int(_get(meta, "prompt_token_count"))
     cached = min(prompt, _int(_get(meta, "cached_content_token_count")))
+    tool_use = _int(_get(meta, "tool_use_prompt_token_count"))
     return TokenUsage(
-        input_uncached=prompt - cached,
+        input_uncached=prompt - cached + tool_use,
         input_cached=cached,
         output_thinking=_int(_get(meta, "thoughts_token_count")),
         output_answer=_int(_get(meta, "candidates_token_count")),
@@ -202,31 +234,39 @@ def _read_response(response: Any) -> ResponseInfo:
     if isinstance(usage_metadata, Mapping) and (
         "input_tokens" in usage_metadata or "output_tokens" in usage_metadata
     ):
-        return ResponseInfo(usage_from_langchain(usage_metadata), _langchain_model(response_metadata))
+        return ResponseInfo(
+            usage_from_langchain(usage_metadata),
+            _langchain_model(response_metadata),
+            normalize_service_tier(_get(response_metadata, "service_tier"), _get(response_metadata, "traffic_type")),
+        )
 
     # google-genai GenerateContentResponse.
     if usage_metadata is not None and _get(usage_metadata, "prompt_token_count") is not None:
-        return ResponseInfo(usage_from_genai(usage_metadata), _str(_get(response, "model_version")))
+        tier = normalize_service_tier(_get(usage_metadata, "service_tier"), _get(usage_metadata, "traffic_type"))
+        return ResponseInfo(usage_from_genai(usage_metadata), _str(_get(response, "model_version")), tier)
 
     usage = _get(response, "usage")
     model = _str(_get(response, "model")) or _str(_get(response, "modelId"))
+    tier = normalize_service_tier(_get(response, "service_tier") or _get(usage, "service_tier"))
 
     if usage is not None:
         # Bedrock Converse (camelCase keys).
         if _get(usage, "inputTokens") is not None or _get(usage, "outputTokens") is not None:
-            return ResponseInfo(usage_from_bedrock(usage), model)
+            return ResponseInfo(usage_from_bedrock(usage), model, tier)
         # Anthropic (cache_* fields, or a Message object).
         if (
             _get(usage, "cache_read_input_tokens") is not None
             or _get(usage, "cache_creation_input_tokens") is not None
             or _get(response, "type") == "message"
         ):
-            return ResponseInfo(usage_from_anthropic(usage), model)
+            return ResponseInfo(usage_from_anthropic(usage), model, tier)
         # OpenAI chat completions / responses.
         if _get(usage, "prompt_tokens") is not None or _get(usage, "input_tokens") is not None:
-            return ResponseInfo(usage_from_openai(usage), model)
+            return ResponseInfo(usage_from_openai(usage), model, tier)
 
     # Bare usage_metadata without input/output keys (empty LangChain message, etc.).
     if response_metadata is not None:
-        return ResponseInfo(TokenUsage(), _langchain_model(response_metadata))
-    return ResponseInfo(TokenUsage(), model)
+        return ResponseInfo(
+            TokenUsage(), _langchain_model(response_metadata), normalize_service_tier(_get(response_metadata, "service_tier"))
+        )
+    return ResponseInfo(TokenUsage(), model, tier)

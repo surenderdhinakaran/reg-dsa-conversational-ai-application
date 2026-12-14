@@ -336,6 +336,7 @@ def _call_trace(c: Any) -> schemas.LlmCallTrace:
         response_model=c["response_model"],
         billed_model=c["billed_model"] or "",
         rerouted=bool(c["rerouted"]),
+        service_tier=c["service_tier"],
         status=c["status"],
         error_message=c["error_message"],
         latency_seconds=c["latency_seconds"],

@@ -8,7 +8,8 @@ AWS Bedrock, …), and keeps working when the model changes.
 
 > **Cost is computed on the model that answered, at the price in effect when the call was made.**
 
-Every call stores three model names:
+Every call stores three model names (they map to the OpenTelemetry GenAI
+conventions `gen_ai.request.model` / `gen_ai.response.model`):
 
 | Field | Meaning | Example |
 |---|---|---|
@@ -31,6 +32,14 @@ Where the answering model comes from:
 | Anthropic | `response.model` (cache reads/writes counted separately) |
 | AWS Bedrock Converse | not returned → requested model id is billed |
 | LangChain chat models | `response_metadata.model_name` / `model` / `model_id` |
+
+The billing tier is read too and stored as `service_tier`:
+`standard`, `flex`, `priority`, `batch`, `offpeak`, or `provisioned`. For Gemini it
+comes from `usage_metadata.traffic_type` / `service_tier`; for OpenAI from
+`service_tier`. Flex/priority calls are priced at their tier rate.
+Provisioned-throughput calls run on prepaid capacity: they are recorded with
+cost 0 and `price_source = provisioned_throughput`. Gemini tool-use prompt
+tokens (`tool_use_prompt_token_count`) are counted as input.
 
 Code: `app/analytics/providers.py`.
 
@@ -58,33 +67,48 @@ llm_model_aliases   alias → model (bill a new model id at an existing price)
 
 ## Prices
 
-Three sources, highest precedence first:
+Prices are never fetched per request. In order of precedence:
 
-1. **manual** — added by an admin through the API.
-2. **catalog** — Google Cloud Billing Catalog (`PRICING_CATALOG_ENABLED=1`, needs Billing API access). Optional.
-3. **seed** — `app/analytics/default_model_prices.json`, inserted once at startup.
+1. **manual**: contract/negotiated rates added by an admin through the API
+   (`llm_model_prices`, `source = manual`). Always wins.
+2. **Price engine**: [`genai-prices`](https://github.com/pydantic/genai-prices)
+   (MIT, maintained by Pydantic), pinned in `requirements.txt`. It has:
+   - dated price history (each call is priced at the rate in effect at its
+     timestamp, e.g. Gemini 2.5 Pro's 1 Dec 2026 reroute pricing);
+   - long-context tiers, where the whole prompt is billed at the higher rate above 200k tokens;
+   - cache read and write rates, flex, priority and batch tiers;
+   - model-id matching per provider: Google, OpenAI, Anthropic, AWS Bedrock
+     (including regional ids), Azure and more.
 
-For a call made at time *T*: among versions with `effective_from ≤ T`, the
-highest-precedence source wins, then the latest `effective_from`. A new price
-therefore never changes the cost of earlier calls.
+   Its data ships inside the package, so it works offline. With
+   `PRICING_ENGINE_REFRESH_HOURS` > 0 it refreshes from `genai-prices.pydantic.dev`
+   in the background; a failed refresh keeps the data already loaded.
+3. **seed / catalog**: offline fallback only. The seed file is
+   `app/analytics/default_model_prices.json`. The catalog is the Google Cloud
+   Billing Catalog, off by default.
+
+Each call stores the exact rates used and their source
+(`manual`, `genai-prices@0.3.0`, `seed`, …), so any cost can be explained later.
 
 Model names are matched exactly, then via aliases, then with version
 decorations stripped (`-001`, `-2024-08-06`, `@20240620`, Bedrock
 `us.anthropic.…-v1:0`). Sibling models (`gemini-2.5-flash-lite` vs
-`gemini-2.5-flash`) never match each other — nothing is guessed.
+`gemini-2.5-flash`) never match each other: nothing is guessed.
 
-Every worker reloads the registry every `PRICING_RELOAD_SECONDS` (default 60),
-so a price added on one worker applies everywhere without a restart.
+Every worker reloads the manual/seed table every `PRICING_RELOAD_SECONDS`
+(default 60), so a price added on one worker applies everywhere without a restart.
 
-> The seed numbers are public list prices. Verify them against your contract /
-> region and add a manual price where they differ.
+**Upgrading genai-prices:** bump the pin in `requirements.txt` and redeploy. Calls
+already priced keep their cost. To apply corrected prices to past calls, use
+`POST /analytics/pricing/reprice` with `force` and a model/date range.
 
 ## When a model has no price
 
 Chat is never affected. The call is stored with its tokens and `priced = 0`
 (cost $0), and the dashboard lists it under *unpriced models*. As soon as a
-price (or alias) exists, every worker reprices those calls with the price in
-effect at their call time, and step and turn totals are updated.
+price exists (a genai-prices data refresh, a new package version, a manual price
+or an alias), every worker reprices those calls with the price in effect at
+their call time, and step and turn totals are updated.
 
 ## API
 
@@ -96,9 +120,10 @@ in `ANALYTICS_ADMIN_EMAILS` (403 otherwise; disabled when empty).
 | `GET  /analytics/filters` | now also returns `providers` |
 | `GET  /analytics/cost/*` | all accept `provider=` in addition to `model=` (billed model) |
 | `GET  /analytics/cost/model-routing` | **new**: requested → answering model, calls, tokens, cost, current price, reroute insight |
+| `GET  /analytics/cost/kpis` | adds **Avg Cost / Conversation** (per user + session) |
 | `GET  /analytics/cost/model-mix` | rows now include `provider`, `requested_models`, `unpriced_calls`, `tokens_in/out`, `current_price` |
 | `GET  /analytics/conversations/{turn_id}` | each step now lists its `calls` with models, tokens, cost breakdown and rates |
-| `GET  /analytics/pricing/status` | adds `unpriced_calls`, `unpriced_models`, `aliases`, price `source` / `effective_from` |
+| `GET  /analytics/pricing/status` | adds `engine` (genai-prices version, data timestamp, refresh status), `unpriced_calls`, `unpriced_models`, `aliases` |
 | `GET  /analytics/pricing/models` | every priced model (current rate, versions, usage) + unpriced models |
 | `GET  /analytics/pricing/models/{model}/history` | all price versions of a model |
 | `POST /analytics/pricing/models` | *admin*: add a price version (reprices waiting calls) |
@@ -111,8 +136,9 @@ All existing response fields are unchanged; new fields are additive.
 ## Runbook
 
 **Switching models** (e.g. `GEMINI_FAST_MODEL=gemini-3-flash-preview`, or moving to OpenAI / Bedrock):
-change the config and redeploy. If the new model is not in the seed file, it
-shows up under `GET /analytics/pricing/status → unpriced_models`; add its price:
+change the config and redeploy. Nothing else is needed for any model genai-prices
+knows. Only if it shows up under `GET /analytics/pricing/status → unpriced_models`
+(a brand-new model the database does not have yet), add its price, or wait for the next data refresh:
 
 ```bash
 curl -X POST "$API/api/chatbot/analytics/pricing/models" \
@@ -120,8 +146,8 @@ curl -X POST "$API/api/chatbot/analytics/pricing/models" \
   -d '{"model":"gemini-3-flash-preview","provider":"google","input_per_million":0.5,"cached_input_per_million":0.05,"output_per_million":3.0,"effective_from":"2026-12-01"}'
 ```
 
-**Provider rerouted a retired model**: nothing to do if the successor has a
-price. Otherwise add one (above), or alias it to an equally-priced model:
+**Provider rerouted a retired model**: nothing to do; the answering model is
+priced by the engine. Otherwise add one (above), or alias it to an equally-priced model:
 
 ```bash
 curl -X PUT "$API/api/chatbot/analytics/pricing/aliases/gemini-flash-next" \
@@ -136,3 +162,11 @@ then `POST /analytics/pricing/reprice` with `{"model": "...", "start_date": "...
 `record_llm_response(requested_model, response, latency, provider="openai")`
 inside a tracked step (or attach `build_usage_callback(model, provider=...)` to
 a LangChain model). The response parser picks up usage and the answering model.
+
+**Network:** the price refresh needs outbound HTTPS to `genai-prices.pydantic.dev`.
+Without it, set `PRICING_ENGINE_REFRESH_HOURS=0` to use the bundled data, and
+upgrade the package from time to time.
+
+**Exact invoice amounts:** costs here are list prices × tokens. Discounts,
+credits and free tiers appear only in the Google Cloud Billing export (BigQuery).
+Compare the two monthly if you need invoice-level figures.

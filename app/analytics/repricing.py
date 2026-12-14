@@ -23,7 +23,8 @@ import logging
 import sqlite3
 from typing import Any
 
-from .pricing import TokenUsage, calculate_cost, has_prices
+from .pricing import TokenUsage, has_prices
+from .tracker import PROVISIONED, cost_for_call
 
 logger = logging.getLogger(__name__)
 
@@ -107,7 +108,9 @@ def reprice_calls(
     Returns ``{"calls": n, "steps": n, "turns": n}`` updated.
     """
     result = {"calls": 0, "steps": 0, "turns": 0}
-    if not has_prices():
+    from . import pricing
+
+    if not has_prices() and pricing._external_pricer is None:
         return result
     try:
         conn = sqlite3.connect(db_path, timeout=30, isolation_level=None)
@@ -115,7 +118,7 @@ def reprice_calls(
         logger.exception("Repricing: cannot open %s", db_path)
         return result
     conn.row_factory = sqlite3.Row
-    where = ["status = 'success'"]
+    where = ["status = 'success'", f"COALESCE(service_tier, '') != '{PROVISIONED}'"]
     params: dict[str, Any] = {}
     if not force:
         where.append("priced = 0")
@@ -142,13 +145,15 @@ def reprice_calls(
             last_id = rows[-1]["call_id"]
             updates = []
             for row in rows:
-                cost = calculate_cost(row["billed_model"], _usage(row), row["created_at"])
+                cost = cost_for_call(
+                    row["billed_model"], _usage(row), row["created_at"], row["provider"], row["service_tier"]
+                )
                 if not cost.priced:
                     continue
-                if force and row["priced"] and row["price_id"] == (cost.price.price_id if cost.price else None) \
+                snap = cost.price_snapshot() or {}
+                if force and row["priced"] and row["price_source"] == snap.get("source") \
                         and abs((row["cost_usd"] or 0.0) - cost.cost_usd) < 1e-15:
                     continue  # unchanged
-                snap = cost.price_snapshot() or {}
                 updates.append((
                     cost.cost_usd, cost.input_cost_usd, cost.cached_input_cost_usd, cost.cache_write_cost_usd,
                     cost.output_cost_usd, snap.get("price_id"), snap.get("source"), snap.get("input_per_million"),

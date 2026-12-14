@@ -33,8 +33,9 @@ from .pricing import (
     SOURCE_SEED,
     ModelPrice,
     install_price_versions,
+    TokenUsage,
+    calculate_cost,
     normalize_model_name,
-    resolve_price,
     to_utc_iso,
 )
 from .providers import infer_provider
@@ -414,12 +415,15 @@ def load_price_book(db_path: str) -> tuple[Any, ...] | None:
 def unpriced_models_now_resolvable(conn: sqlite3.Connection) -> list[str]:
     """Billed models of unpriced calls that the current book can now price."""
     try:
-        models = [r[0] for r in conn.execute(
-            "SELECT DISTINCT billed_model FROM chatbot_llm_call_analytics WHERE priced = 0 AND status = 'success'"
-        )]
+        rows = conn.execute(
+            "SELECT DISTINCT billed_model, provider FROM chatbot_llm_call_analytics WHERE priced = 0 AND status = 'success'"
+        ).fetchall()
     except sqlite3.OperationalError:
         return []
-    return [m for m in models if m and resolve_price(m)[1] is not None]
+    return [
+        r[0] for r in rows
+        if r[0] and calculate_cost(r[0], TokenUsage(input_uncached=1), provider=r[1]).priced
+    ]
 
 
 # --------------------------------------------------------------------------- background sync

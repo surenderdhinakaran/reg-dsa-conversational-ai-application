@@ -100,6 +100,7 @@ class LLMCall:
     cost: CostResult
     response_model: str | None = None
     provider: str | None = None
+    service_tier: str | None = None
     latency_seconds: float | None = None
     status: str = "success"
     error: str | None = None
@@ -131,6 +132,7 @@ class LLMCall:
             "response_model": self.response_model,
             "provider": self.provider,
             "rerouted": model_was_rerouted(self.requested_model, self.response_model),
+            "service_tier": self.service_tier,
             "input_tokens_uncached": self.usage.input_uncached,
             "input_tokens_cached": self.usage.input_cached,
             "input_tokens_cache_write": self.usage.input_cache_write,
@@ -219,6 +221,27 @@ class StepRecord:
 _current_step: ContextVar[StepRecord | None] = ContextVar("analytics_current_step", default=None)
 
 
+PROVISIONED = "provisioned"
+
+
+def cost_for_call(
+    billed_model: str | None,
+    usage: TokenUsage,
+    at: str | None,
+    provider: str | None,
+    service_tier: str | None,
+) -> CostResult:
+    """Cost of a call, honouring its billing tier.
+
+    Provisioned-throughput calls run on prepaid capacity and are not billed per
+    token, so they cost 0 here (marked ``provisioned_throughput``).
+    """
+    if service_tier == PROVISIONED:
+        return CostResult(cost_usd=0.0, priced=True, price_key=None, source="provisioned_throughput")
+    context = {"service_tier": service_tier} if service_tier else None
+    return calculate_cost(billed_model, usage, at, provider=provider, context=context)
+
+
 def _resolve_provider(provider: str | None, requested: str | None, served: str | None) -> str:
     if provider:
         return provider.strip().lower()
@@ -236,6 +259,7 @@ def record_llm_usage(
     *,
     response_model: str | None = None,
     provider: str | None = None,
+    service_tier: str | None = None,
 ) -> None:
     """Attribute one LLM call to the step currently running. No-op outside a step.
 
@@ -252,11 +276,12 @@ def record_llm_usage(
             requested_model=model or "",
             response_model=served,
             provider=_resolve_provider(provider, model, served),
+            service_tier=service_tier,
             usage=usage,
             cost=CostResult(cost_usd=0.0, priced=False, price_key=None),
             latency_seconds=latency_seconds,
         )
-        call.cost = calculate_cost(billed, usage, call.created_at)
+        call.cost = cost_for_call(billed, usage, call.created_at, call.provider, service_tier)
         if served and model_was_rerouted(model, served):
             logger.info("Analytics: model %s was served by %s; cost follows %s", model, served, served)
         step.add_call(call)
@@ -304,7 +329,14 @@ def record_llm_response(
         if _current_step.get() is None:
             return
         info = read_response(response)
-        record_llm_usage(model, info.usage, latency_seconds, response_model=info.response_model, provider=provider)
+        record_llm_usage(
+            model,
+            info.usage,
+            latency_seconds,
+            response_model=info.response_model,
+            provider=provider,
+            service_tier=info.service_tier,
+        )
     except Exception:
         logger.debug("Analytics: record_llm_response failed", exc_info=True)
 

@@ -299,17 +299,26 @@ def pricing_models(repo: Repo) -> schemas.PricingModelsResponse:
     for v in versions:
         by_model.setdefault(v["model"], []).append(v)
     if not by_model:  # registry disabled: describe the in-memory book instead
-        by_model = {name: [{"provider": p.provider}] for name, p in pricing.current_prices().items()}
+        by_model = {name: [] for name in pricing.current_prices()}
+    used_providers = {
+        r[0]: r[1] for r in conn.execute("SELECT billed_model, MAX(provider) FROM chatbot_llm_call_analytics GROUP BY billed_model")
+    }
+    # Models answering calls are listed too: they are usually priced by the price engine.
+    for model in usage:
+        if model:
+            by_model.setdefault(model, [])
     rows = []
     for model, model_versions in sorted(by_model.items()):
         calls, cost, last = usage.get(model, (0, 0.0, None))
+        provider = (model_versions[0].get("provider") if model_versions else None) or used_providers.get(model)
+        price = current_price(model, provider)  # None = no price now (see "unpriced")
         rows.append(
             schemas.PricedModelRow(
                 model=model,
-                provider=model_versions[0].get("provider"),
+                provider=provider,
                 aliases=sorted(a["alias"] for a in aliases if a["model"] == model),
-                current_price=current_price(model),
-                versions=len(model_versions) if versions else 0,
+                current_price=price,
+                versions=len(model_versions),
                 calls=calls,
                 cost_usd=round(cost, 10),
                 last_used=last,

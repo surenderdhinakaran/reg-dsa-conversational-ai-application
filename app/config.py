@@ -173,10 +173,16 @@ class Settings:
     # Delete analytics turns older than this many days. 0 keeps everything.
     analytics_retention_days: int = int(_get_env("ANALYTICS_RETENTION_DAYS", "0"))
 
-    # Model price registry (llm_model_prices table): seed defaults + catalog + manual prices.
+    # Price engine: the maintained genai-prices database (dated history, tiers, all major
+    # providers). Consulted after manual prices. Its data ships with the package; it is
+    # refreshed from genai-prices.pydantic.dev every N hours (0 = bundled data only).
+    pricing_engine_enabled: bool = _get_bool("PRICING_ENGINE_ENABLED", True)
+    pricing_engine_refresh_hours: float = float(_get_env("PRICING_ENGINE_REFRESH_HOURS") or "24")
+
+    # Model price registry (llm_model_prices table): manual prices + seed/catalog fallbacks.
     # Every worker reloads it this often, so prices added through the API apply without a restart.
     pricing_registry_enabled: bool = _get_bool("PRICING_REGISTRY_ENABLED", True)
-    pricing_reload_seconds: float = float(_get_env("PRICING_RELOAD_SECONDS", "60"))
+    pricing_reload_seconds: float = float(_get_env("PRICING_RELOAD_SECONDS") or "60")
     # JSON file of default prices inserted (once) as source='seed'.
     # Empty = the bundled app/analytics/default_model_prices.json; "none" = no seeding.
     pricing_seed_file: str = (
@@ -192,7 +198,8 @@ class Settings:
     )
 
     # Optional: Gemini list prices from Google's Cloud Billing Catalog API, stored as 'catalog' prices.
-    pricing_catalog_enabled: bool = _get_bool("PRICING_CATALOG_ENABLED", True)
+    # Off by default: the price engine covers Gemini without Billing API credentials.
+    pricing_catalog_enabled: bool = _get_bool("PRICING_CATALOG_ENABLED", False)
     # API key with the Cloud Billing API enabled. Empty = Application Default Credentials.
     pricing_catalog_api_key: str = _get_env("PRICING_CATALOG_API_KEY", "")
     # Billing services to read, in priority order (catalog display names).

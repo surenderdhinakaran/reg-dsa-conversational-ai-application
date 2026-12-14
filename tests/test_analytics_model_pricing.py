@@ -286,7 +286,8 @@ def test_bundled_seed_file_loads(tmp_path):
     price_registry.load_price_book(path)
     prices = pricing.current_prices()
     assert {"gemini-2.5-flash", "gemini-2.5-pro", "gpt-4o"} <= set(prices)
-    assert prices["gemini-2.5-pro"].has_long_context
+    assert resolve_price("gemini-2.5-pro", "2026-11-20")[1].has_long_context
+    assert resolve_price("gemini-2.5-pro", "2026-12-10")[1].output == 3.75  # 1 Dec 2026 reroute pricing
     assert all(p.source == "seed" for p in prices.values())
     ensure_analytics_schema(path)  # idempotent: no duplicate seed rows
     assert _rows(path, "SELECT COUNT(*) AS n FROM llm_model_prices WHERE model = 'gemini-2.5-flash'")[0]["n"] == 1
@@ -416,6 +417,12 @@ def test_admin_adds_price_and_dashboard_shows_routing(db_path, monkeypatch):
     filters = client.get("/api/chatbot/analytics/filters").json()
     assert filters["providers"] == ["All", "google"]
     assert client.get("/api/chatbot/analytics/cost/kpis", params={**params, "provider": "openai"}).status_code == 200
+    kpis = client.get("/api/chatbot/analytics/cost/kpis", params=params).json()
+    per_conversation = {c["key"]: c for c in kpis["secondary"]}["avg_cost_per_conversation"]
+    assert per_conversation["value"] == pytest.approx(3.5 + 0.30) and per_conversation["details"]["conversations"] == 1
+
+    models = {m["model"]: m for m in client.get("/api/chatbot/analytics/pricing/models").json()["models"]}
+    assert models[SUCCESSOR]["versions"] == 1 and models[FLASH]["calls"] == 1
 
     history = client.get(f"/api/chatbot/analytics/pricing/models/{SUCCESSOR}/history").json()
     assert len(history["versions"]) == 1 and history["versions"][0]["source"] == "manual"

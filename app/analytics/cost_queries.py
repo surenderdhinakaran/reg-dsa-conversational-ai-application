@@ -31,8 +31,9 @@ from datetime import date
 from typing import Any
 
 from . import schemas
-from .pricing import price_to_dict, resolve_price
+from .pricing import effective_price, price_to_dict
 from .queries import (
+    _SESSION_KEY,
     UNKNOWN_LABEL,
     AnalyticsFilters,
     AnalyticsRepository,
@@ -113,12 +114,12 @@ def model_family(model: str | None) -> str:
 
 
 def is_priced(model: str | None) -> bool:
-    return resolve_price(model)[1] is not None
+    return effective_price(model)[1] is not None
 
 
-def current_price(model: str | None) -> schemas.PriceRates | None:
-    """The price in effect now for ``model`` (through aliases / dated names), or None."""
-    key, price = resolve_price(model)
+def current_price(model: str | None, provider: str | None = None) -> schemas.PriceRates | None:
+    """The base price in effect now for ``model`` (manual > price engine > stored), or None."""
+    key, price = effective_price(model, provider=provider)
     if price is None:
         return None
     data = price_to_dict(key or "", price)
@@ -131,6 +132,7 @@ def current_price(model: str | None) -> schemas.PriceRates | None:
 class CostTotals:
     questions: int
     users: int
+    conversations: int
     calls: int
     failed: int
     cost: float
@@ -174,7 +176,11 @@ class CostRepository(AnalyticsRepository):
     # -- building blocks ---------------------------------------------------
 
     def cost_totals(self, f: AnalyticsFilters) -> CostTotals:
-        turns = self._query(f, "SELECT COUNT(*) AS questions, COUNT(DISTINCT user_id) AS users FROM f")[0]
+        turns = self._query(
+            f,
+            f"SELECT COUNT(*) AS questions, COUNT(DISTINCT user_id) AS users, "
+            f"COUNT(DISTINCT {_SESSION_KEY}) AS conversations FROM f",
+        )[0]
         calls = self._calls_query(
             f,
             f"""
@@ -189,7 +195,9 @@ class CostRepository(AnalyticsRepository):
             FROM calls
             """,
         )[0]
-        return CostTotals(questions=turns["questions"], users=turns["users"], **dict(calls))
+        return CostTotals(
+            questions=turns["questions"], users=turns["users"], conversations=turns["conversations"], **dict(calls)
+        )
 
     def month_projection(self, f: AnalyticsFilters) -> schemas.MonthProjection:
         end = f.end_date
@@ -239,6 +247,9 @@ class CostRepository(AnalyticsRepository):
                  ratio(cur.cost, cur.users), ratio(lp.cost, lp.users)),
         ]
         secondary = [
+            card("avg_cost_per_conversation", "Avg Cost / Conversation", "usd",
+                 ratio(cur.cost, cur.conversations), ratio(lp.cost, lp.conversations),
+                 details={"conversations": cur.conversations}),
             card("llm_calls", "LLM Calls", "count", cur.calls, lp.calls),
             card("failed_calls", "Failed Calls", "count", cur.failed, lp.failed,
                  details={"failed_pct": cur.failed_pct}),
@@ -348,7 +359,7 @@ class CostRepository(AnalyticsRepository):
                 unpriced_calls=r["unpriced"],
                 tokens_in=r["tokens_in"],
                 tokens_out=r["tokens_out"],
-                current_price=current_price(r["model"]),
+                current_price=current_price(r["model"], r["provider"]),
                 calls=r["calls"],
                 failed_calls=r["failed"],
                 total_tokens=r["tokens"],
@@ -447,7 +458,7 @@ class CostRepository(AnalyticsRepository):
                 cost_share_pct=_round(percent(r["cost"], total_cost), 2) or 0.0,
                 first_seen=r["first_seen"],
                 last_seen=r["last_seen"],
-                current_price=current_price(r["response_model"]),
+                current_price=current_price(r["response_model"], r["provider"]),
             )
             for r in rows
         ]

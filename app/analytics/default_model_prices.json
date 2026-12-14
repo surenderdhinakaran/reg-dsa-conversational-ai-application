@@ -1,37 +1,173 @@
 {
   "_comment": [
-    "Default list prices, USD per 1M tokens, loaded into llm_model_prices with source='seed' on startup.",
-    "Seed rows have the lowest precedence: a 'catalog' price (Google Cloud Billing Catalog) or a",
-    "'manual' price added through POST /api/chatbot/analytics/pricing/models always wins over them.",
-    "Rows are insert-only, keyed by (model, source, effective_from): to change a seed price, add an",
-    "entry with a later effective_from instead of editing the number, so past costs stay as billed.",
-    "Verify these against your provider's current price list / contract and override with a manual",
-    "price where they differ (e.g. negotiated discounts, regional endpoints)."
+    "Offline FALLBACK list prices, USD per 1M tokens, loaded into llm_model_prices with source='seed'.",
+    "Normal pricing comes from the genai-prices engine (app/analytics/price_engine.py); seed rows are used",
+    "only when the engine is disabled or does not know a model. A 'manual' price added through",
+    "POST /api/chatbot/analytics/pricing/models always wins over both.",
+    "Rows are insert-only, keyed by (model, source, effective_from): to change a price, add an entry with a",
+    "later effective_from instead of editing the number, so past costs stay as billed."
   ],
   "effective_from": "2024-01-01T00:00:00Z",
   "models": [
-    {"model": "gemini-2.5-pro", "provider": "google",
-     "input": 1.25, "cached_input": 0.125, "output": 10.0,
-     "long_context_threshold": 200000, "long_input": 2.5, "long_cached_input": 0.25, "long_output": 15.0},
-    {"model": "gemini-2.5-flash", "provider": "google", "input": 0.30, "cached_input": 0.03, "output": 2.50},
-    {"model": "gemini-2.5-flash-lite", "provider": "google", "input": 0.10, "cached_input": 0.01, "output": 0.40},
-    {"model": "gemini-2.0-flash", "provider": "google", "input": 0.15, "cached_input": 0.0375, "output": 0.60},
-    {"model": "gemini-2.0-flash-lite", "provider": "google", "input": 0.075, "cached_input": 0.075, "output": 0.30},
-    {"model": "gemini-3-pro-preview", "provider": "google",
-     "input": 2.0, "cached_input": 0.20, "output": 12.0,
-     "long_context_threshold": 200000, "long_input": 4.0, "long_cached_input": 0.40, "long_output": 18.0},
-    {"model": "gemini-3-flash-preview", "provider": "google", "input": 0.50, "cached_input": 0.05, "output": 3.0},
-
-    {"model": "gpt-4o", "provider": "openai", "input": 2.50, "cached_input": 1.25, "output": 10.0},
-    {"model": "gpt-4o-mini", "provider": "openai", "input": 0.15, "cached_input": 0.075, "output": 0.60},
-    {"model": "gpt-4.1", "provider": "openai", "input": 2.0, "cached_input": 0.50, "output": 8.0},
-    {"model": "gpt-4.1-mini", "provider": "openai", "input": 0.40, "cached_input": 0.10, "output": 1.60},
-    {"model": "gpt-4.1-nano", "provider": "openai", "input": 0.10, "cached_input": 0.025, "output": 0.40},
-    {"model": "gpt-5", "provider": "openai", "input": 1.25, "cached_input": 0.125, "output": 10.0},
-    {"model": "gpt-5-mini", "provider": "openai", "input": 0.25, "cached_input": 0.025, "output": 2.0},
-    {"model": "gpt-5-nano", "provider": "openai", "input": 0.05, "cached_input": 0.005, "output": 0.40},
-    {"model": "o3", "provider": "openai", "input": 2.0, "cached_input": 0.50, "output": 8.0},
-    {"model": "o4-mini", "provider": "openai", "input": 1.10, "cached_input": 0.275, "output": 4.40}
+    {
+      "model": "gemini-2.5-pro",
+      "provider": "google",
+      "input": 1.25,
+      "cached_input": 0.125,
+      "output": 10.0,
+      "long_context_threshold": 200000,
+      "long_input": 2.5,
+      "long_cached_input": 0.25,
+      "long_output": 15.0
+    },
+    {
+      "model": "gemini-2.5-pro",
+      "provider": "google",
+      "effective_from": "2026-12-01T00:00:00Z",
+      "input": 0.75,
+      "cached_input": 0.075,
+      "output": 3.75,
+      "note": "1 Dec 2026: rerouted to and billed as Gemini 3.8 Flash"
+    },
+    {
+      "model": "gemini-2.5-pro",
+      "provider": "google",
+      "effective_from": "2027-01-01T00:00:00Z",
+      "input": 1.5,
+      "cached_input": 0.15,
+      "output": 7.5
+    },
+    {
+      "model": "gemini-3.8-flash",
+      "provider": "google",
+      "input": 0.75,
+      "cached_input": 0.075,
+      "output": 3.75
+    },
+    {
+      "model": "gemini-3.8-flash",
+      "provider": "google",
+      "effective_from": "2027-01-01T00:00:00Z",
+      "input": 1.5,
+      "cached_input": 0.15,
+      "output": 7.5
+    },
+    {
+      "model": "gemini-2.5-flash",
+      "provider": "google",
+      "input": 0.3,
+      "cached_input": 0.03,
+      "output": 2.5
+    },
+    {
+      "model": "gemini-2.5-flash-lite",
+      "provider": "google",
+      "input": 0.1,
+      "cached_input": 0.01,
+      "output": 0.4
+    },
+    {
+      "model": "gemini-2.0-flash",
+      "provider": "google",
+      "input": 0.15,
+      "cached_input": 0.0375,
+      "output": 0.6
+    },
+    {
+      "model": "gemini-2.0-flash-lite",
+      "provider": "google",
+      "input": 0.075,
+      "cached_input": 0.075,
+      "output": 0.3
+    },
+    {
+      "model": "gemini-3-pro-preview",
+      "provider": "google",
+      "input": 2.0,
+      "cached_input": 0.2,
+      "output": 12.0,
+      "long_context_threshold": 200000,
+      "long_input": 4.0,
+      "long_cached_input": 0.4,
+      "long_output": 18.0
+    },
+    {
+      "model": "gemini-3-flash-preview",
+      "provider": "google",
+      "input": 0.5,
+      "cached_input": 0.05,
+      "output": 3.0
+    },
+    {
+      "model": "gpt-4o",
+      "provider": "openai",
+      "input": 2.5,
+      "cached_input": 1.25,
+      "output": 10.0
+    },
+    {
+      "model": "gpt-4o-mini",
+      "provider": "openai",
+      "input": 0.15,
+      "cached_input": 0.075,
+      "output": 0.6
+    },
+    {
+      "model": "gpt-4.1",
+      "provider": "openai",
+      "input": 2.0,
+      "cached_input": 0.5,
+      "output": 8.0
+    },
+    {
+      "model": "gpt-4.1-mini",
+      "provider": "openai",
+      "input": 0.4,
+      "cached_input": 0.1,
+      "output": 1.6
+    },
+    {
+      "model": "gpt-4.1-nano",
+      "provider": "openai",
+      "input": 0.1,
+      "cached_input": 0.025,
+      "output": 0.4
+    },
+    {
+      "model": "gpt-5",
+      "provider": "openai",
+      "input": 1.25,
+      "cached_input": 0.125,
+      "output": 10.0
+    },
+    {
+      "model": "gpt-5-mini",
+      "provider": "openai",
+      "input": 0.25,
+      "cached_input": 0.025,
+      "output": 2.0
+    },
+    {
+      "model": "gpt-5-nano",
+      "provider": "openai",
+      "input": 0.05,
+      "cached_input": 0.005,
+      "output": 0.4
+    },
+    {
+      "model": "o3",
+      "provider": "openai",
+      "input": 2.0,
+      "cached_input": 0.5,
+      "output": 8.0
+    },
+    {
+      "model": "o4-mini",
+      "provider": "openai",
+      "input": 1.1,
+      "cached_input": 0.275,
+      "output": 4.4
+    }
   ],
   "aliases": {
     "gemini-2.5-flash-preview-09-2025": "gemini-2.5-flash",

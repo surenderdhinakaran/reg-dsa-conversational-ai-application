@@ -101,6 +101,7 @@ CALL_COLUMNS = (
     "response_model",
     "billed_model",
     "rerouted",
+    "service_tier",
     "status",
     "error_message",
     "latency_seconds",
@@ -193,6 +194,7 @@ _SCHEMA = (
         response_model TEXT,
         billed_model TEXT NOT NULL DEFAULT '',
         rerouted INTEGER NOT NULL DEFAULT 0,
+        service_tier TEXT,
         status TEXT NOT NULL DEFAULT 'success',
         error_message TEXT,
         latency_seconds REAL,
@@ -230,6 +232,9 @@ _ADDED_TURN_COLUMNS: tuple[tuple[str, str], ...] = (
 )
 _ADDED_STEP_COLUMNS: tuple[tuple[str, str], ...] = (
     ("priced", "INTEGER NOT NULL DEFAULT 1"),
+)
+_ADDED_CALL_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("service_tier", "TEXT"),
 )
 _POST_MIGRATION = (
     "CREATE INDEX IF NOT EXISTS idx_step_analytics_unpriced ON chatbot_step_analytics(priced) WHERE priced = 0",
@@ -288,6 +293,8 @@ def ensure_analytics_schema(db_path: str, *, seed_file: str | Path | None | bool
                 "UPDATE chatbot_step_analytics SET priced = 0 "
                 "WHERE json_valid(step_detail_json) AND json_extract(step_detail_json, '$.priced') = 0"
             )
+        if had_calls_table:
+            _add_columns(conn, "chatbot_llm_call_analytics", _ADDED_CALL_COLUMNS)
         for statement in _POST_MIGRATION:
             conn.execute(statement)
         if not had_calls_table:
@@ -367,6 +374,7 @@ def call_rows_for_step(step: dict[str, Any]) -> list[tuple[Any, ...]]:
             "response_model": call.get("response_model"),
             "billed_model": billed,
             "rerouted": 1 if call.get("rerouted") else 0,
+            "service_tier": call.get("service_tier"),
             "status": call.get("status") or "success",
             "error_message": call.get("error"),
             "latency_seconds": _float_or_none(call.get("latency_seconds")),
