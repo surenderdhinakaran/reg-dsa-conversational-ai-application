@@ -288,6 +288,9 @@ def test_bundled_seed_file_loads(tmp_path):
     assert {"gemini-2.5-flash", "gemini-2.5-pro", "gpt-4o"} <= set(prices)
     assert resolve_price("gemini-2.5-pro", "2026-11-20")[1].has_long_context
     assert resolve_price("gemini-2.5-pro", "2026-12-10")[1].output == 3.75  # 1 Dec 2026 reroute pricing
+    # The models gemini-2.5-* are rerouted to must be priced even when the price engine is offline.
+    assert resolve_price("gemini-3.8-flash", "2026-12-10")[1].output == 3.75
+    assert resolve_price("gemini-3.5-flash-lite", "2026-12-10")[1].input_uncached == 0.3
     assert all(p.source == "seed" for p in prices.values())
     ensure_analytics_schema(path)  # idempotent: no duplicate seed rows
     assert _rows(path, "SELECT COUNT(*) AS n FROM llm_model_prices WHERE model = 'gemini-2.5-flash'")[0]["n"] == 1
