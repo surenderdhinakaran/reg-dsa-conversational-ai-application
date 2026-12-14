@@ -1,0 +1,76 @@
+# Python artifacts
+__pycache__/
+*.py[cod]
+*.pyd
+*.so
+*.egg-info/
+.eggs/
+build/
+dist/
+pip-wheel-metadata/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.venv/
+venv/
+env/
+ENV/
+.venv_qdrant/
+nohup.out
+# Jupyter
+.ipynb_checkpoints/
+
+# Environment / secrets
+!.env.example
+*.pem
+*.key
+erdi-dev-9281001de947.json
+credentials/
+
+# Eval reports / outputs (contain live tenant + business data)
+report_*.json
+jsons/*.json
+jsons/*.csv
+jsons/*.xlsx
+jsons/*.jsonl
+jsons/*.log
+jsons/questions.docs
+
+# Logs
+*.log
+
+# Data artifacts
+data/chroma/
+data/vector_data/
+data/*.db
+data/*.db-shm
+data/*.db-wal
+# Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+frontend/.cache/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+config.bat
+node_modules
+main.py
+uv.lock
+data/history/
+
+.env copy
+frontend/.env.production
+.python-version
+snyk_issues_issues_detail_09_22_2026_5a77bd63-47ca-4522-a30c-03f69040cbd9.csv
+jsons/eval_sql.py
+jsons/retry_failed.py
+jsons/run_full_eval.py
+data/demo/
+
+# Database backups made by scripts/deploy.sh
+data/backups/

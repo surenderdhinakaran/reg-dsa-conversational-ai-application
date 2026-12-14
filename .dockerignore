@@ -1,0 +1,37 @@
+# Keep runtime data, secrets and local tooling out of the image. The Dockerfile
+# copies data/ for its schema files; the live databases are mounted at run time
+# (-v "$PWD/data:/app/data") and must never be baked into an image.
+
+# Live SQLite databases, their WAL/SHM files, backups and the analytics journal
+data/**/*.db
+data/**/*.db-wal
+data/**/*.db-shm
+data/**/*.db-journal
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/*.db-journal
+data/backups/
+data/history/
+data/demo/
+data/chroma/
+data/vector_data/
+
+# Secrets
+.env
+.env.*
+!.env.example
+credentials/
+**/*.pem
+**/*service-account*.json
+
+# Local tooling and build noise
+.git/
+.venv/
+venv/
+**/__pycache__/
+**/*.pyc
+.pytest_cache/
+.ruff_cache/
+*.patch
+frontend/node_modules/

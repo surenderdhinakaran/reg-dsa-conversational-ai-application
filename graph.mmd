@@ -1,0 +1,51 @@
+---
+config:
+  flowchart:
+    curve: linear
+---
+graph TD;
+	__start__([<p>__start__</p>]):::first
+	classify_intent(classify_intent)
+	retrieve_context(retrieve_context)
+	generate_sql(generate_sql)
+	repair_sql(repair_sql)
+	validate_sql(validate_sql)
+	execute_sql(execute_sql)
+	format_results(format_results)
+	generate_answer(generate_answer)
+	suggest_followups(suggest_followups)
+	chart(chart)
+	non_data(non_data)
+	clarify(clarify)
+	error(error)
+	store_history(store_history)
+	follow_up_answer(follow_up_answer)
+	refine(refine)
+	__end__([<p>__end__</p>]):::last
+	__start__ --> classify_intent;
+	chart --> store_history;
+	classify_intent -.-> clarify;
+	classify_intent -.-> follow_up_answer;
+	classify_intent -.-> non_data;
+	classify_intent -.-> retrieve_context;
+	execute_sql -.-> error;
+	execute_sql -.-> format_results;
+	execute_sql -.-> refine;
+	follow_up_answer --> suggest_followups;
+	format_results --> generate_answer;
+	generate_answer --> suggest_followups;
+	generate_sql --> validate_sql;
+	refine --> store_history;
+	repair_sql --> validate_sql;
+	retrieve_context --> generate_sql;
+	suggest_followups --> chart;
+	validate_sql -.-> error;
+	validate_sql -.-> execute_sql;
+	validate_sql -.-> repair_sql;
+	clarify --> __end__;
+	error --> __end__;
+	non_data --> __end__;
+	store_history --> __end__;
+	classDef default fill:#f2f0ff,line-height:1.2
+	classDef first fill-opacity:0
+	classDef last fill:#bfb6fc

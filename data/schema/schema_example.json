@@ -1,0 +1,2231 @@
+{
+  "tables": [
+    {
+      "table": "HEXA_DEV.VW_GENAI_DIO_TABLE",
+      "description": null,
+      "columns": [
+        {
+          "name": "FINANCIALYEAR",
+          "type": "NUMBER",
+          "description": "Financial year (Apr-Mar) stored as the END year: 2026 = Apr 2025 to Mar 2026. Verified against FY_MONTHNO/CALENDERYEAR."
+        },
+        {
+          "name": "FINANCIALQUARTER",
+          "type": "TEXT",
+          "description": "Financial quarter: Q1 = Apr-Jun, Q2 = Jul-Sep, Q3 = Oct-Dec, Q4 = Jan-Mar. NOT a calendar quarter."
+        },
+        {
+          "name": "CALENDARMTH",
+          "type": "TEXT",
+          "description": "Full calendar month name, e.g. 'January', 'April'. Spelled CALENDAR here, unlike CALENDERYEAR."
+        },
+        {
+          "name": "FY_MONTHNO",
+          "type": "NUMBER",
+          "description": "Month number within the financial year: 1 = April through 12 = March. A complete financial year has MAX(FY_MONTHNO) = 12."
+        },
+        {
+          "name": "QUARTER_RANK",
+          "type": "NUMBER",
+          "description": "REVERSE month position within the financial quarter: 1 = last month of the quarter, 3 = first. NOT a quarter number."
+        },
+        {
+          "name": "HALFYEAR_RANK",
+          "type": "NUMBER",
+          "description": "REVERSE month position within the financial half-year: 1 = last month (Sep for H1, Mar for H2), 6 = first."
+        },
+        {
+          "name": "MONTH_YEAR",
+          "type": "TEXT",
+          "description": "Month-year label formatted 'Mon,YY', e.g. 'Apr,24'."
+        },
+        {
+          "name": "YEAR_RANK",
+          "type": "NUMBER",
+          "description": "REVERSE month position within the financial year: 1 = March (closing month), 12 = April. Filter YEAR_RANK = 1 for year-end closing balances."
+        },
+        {
+          "name": "NOOFDAYS",
+          "type": "NUMBER",
+          "description": "Days in the calendar month (28-31), the divisor for Days Inventory Outstanding calculations."
+        },
+        {
+          "name": "SBU",
+          "type": "TEXT",
+          "description": "Strategic Business Unit - top-level business segmentation."
+        },
+        {
+          "name": "MISBUSINESSUNIT",
+          "type": "TEXT",
+          "description": "MIS Business Unit used for internal management reporting. Abbreviated 'BU' in questions."
+        },
+        {
+          "name": "REGION_CLUSTER",
+          "type": "TEXT",
+          "description": "Sales region cluster (~13 values). Use for 'region' or 'cluster' questions."
+        },
+        {
+          "name": "COUNTRYNAME",
+          "type": "TEXT",
+          "description": "Country of the transaction (~106 values). Use this for 'by country' questions."
+        },
+        {
+          "name": "BUSINESSBRAND",
+          "type": "TEXT",
+          "description": "Vendor/brand the product is sold under."
+        },
+        {
+          "name": "GTM_DESC",
+          "type": "TEXT",
+          "description": "Go-To-Market route/channel description."
+        },
+        {
+          "name": "SUBGTM_DESC",
+          "type": "TEXT",
+          "description": "Sub-route within GTM_DESC."
+        },
+        {
+          "name": "MATERIALTYPE",
+          "type": "TEXT",
+          "description": "Material classification: 'Hardware', 'Software' or 'Service'. Endpoints / devices (laptops, notebooks, desktops, mobiles, tablets) are 'Hardware'; software licences and cloud subscriptions are 'Software' or 'Service'."
+        },
+        {
+          "name": "STOCKTYPE",
+          "type": "TEXT",
+          "description": "Stock category: 'B2B', 'RR' (Run Rate) or 'others'."
+        },
+        {
+          "name": "CUSTOMERNAME",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "CATEGORY",
+          "type": "TEXT",
+          "description": "Product category. Real values for common terms: security products = 'Sec SW', infrastructure software = 'Infra SW', services = 'Services'. 'Cloud' is NOT a CATEGORY value - cloud products are PRODUCTGROUP values. Endpoint devices have no single CATEGORY value - use MATERIALTYPE = 'Hardware'."
+        },
+        {
+          "name": "GEOGRAPHY",
+          "type": "TEXT",
+          "description": "Broadest geography level (~5 values, e.g. 'AFRICA'). Hierarchy: GEOGRAPHY > MAIN_CLUSTER > REGION_CLUSTER > COUNTRYNAME."
+        },
+        {
+          "name": "PRODUCTGROUP",
+          "type": "TEXT",
+          "description": "Product group (vendor / product line). Cloud products and subscriptions are these groups: 'AWS', 'AWS SERVICES', 'AWS MARKETPLACE', 'MS-AZURE', 'AZURE MARKETPLACE', 'AZURE RESERVATION', 'MICROSOFT CSP', 'GOOGLE CLOUD', 'GOOGLE CLOUD PLATFORM', 'ALIBABA CLOUD', 'HUAWEI CLOUD' and other groups containing 'CLOUD'."
+        },
+        {
+          "name": "PRODUCT",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "MAIN_CLUSTER",
+          "type": "TEXT",
+          "description": "Second geography level (~10 values, e.g. 'EAST AFRICA', 'EGYPT & NORTH AFRICA')."
+        },
+        {
+          "name": "INVENTORYVALUE",
+          "type": "NUMBER",
+          "description": "Closing inventory value for the period. Combine with YEAR_RANK = 1 for the year-end position. Inventory is recorded against a CUSTOMERNAME (every non-zero inventory row has a real customer), so it can be summed per customer/partner and compared with that customer's sales."
+        },
+        {
+          "name": "NETSALES_FP",
+          "type": "NUMBER",
+          "description": "Net sales for the financial period - the standard revenue metric."
+        },
+        {
+          "name": "EMAILID",
+          "type": "TEXT",
+          "description": "Row-level access key. The view joins an employee-access table, emitting one row per entitled user, so metrics multiply unless you always filter EMAILID = '<user email>'."
+        }
+      ],
+      "insight_columns": [
+        "SBU",
+        "MISBUSINESSUNIT",
+        "REGION_CLUSTER",
+        "COUNTRYNAME",
+        "BUSINESSBRAND",
+        "COMPANYNAME",
+        "GTM_DESC",
+        "SUBGTM_DESC",
+        "MATERIALTYPE",
+        "CUSTOMERNAME",
+        "CATEGORY",
+        "PRODUCTGROUP",
+        "MAIN_CLUSTER",
+        "INVENTORYVALUE",
+        "NETSALES_FP"
+      ]
+    },
+    {
+      "table": "HEXA_DEV.VW_GENAI_GROSSMARGIN_SUMMARY",
+      "description": null,
+      "columns": [
+        {
+          "name": "FINANCIALYEAR",
+          "type": "TEXT",
+          "description": "Financial year (Apr-Mar) stored as the END year: 2026 = Apr 2025 to Mar 2026. Verified against FY_MONTHNO/CALENDERYEAR."
+        },
+        {
+          "name": "SBU",
+          "type": "TEXT",
+          "description": "Strategic Business Unit - top-level business segmentation."
+        },
+        {
+          "name": "MONTH_YEAR",
+          "type": "TEXT",
+          "description": "Month-year label formatted 'Mon,YY', e.g. 'Apr,24'."
+        },
+        {
+          "name": "FINANCIALQUARTER",
+          "type": "TEXT",
+          "description": "Financial quarter: Q1 = Apr-Jun, Q2 = Jul-Sep, Q3 = Oct-Dec, Q4 = Jan-Mar. NOT a calendar quarter."
+        },
+        {
+          "name": "HALFYEARLY",
+          "type": "TEXT",
+          "description": "Financial half-year: H1 = Apr-Sep, H2 = Oct-Mar."
+        },
+        {
+          "name": "CALENDARMTH",
+          "type": "TEXT",
+          "description": "Full calendar month name, e.g. 'January', 'April'. Spelled CALENDAR here, unlike CALENDERYEAR."
+        },
+        {
+          "name": "FY_MONTHNO",
+          "type": "NUMBER",
+          "description": "Month number within the financial year: 1 = April through 12 = March. A complete financial year has MAX(FY_MONTHNO) = 12."
+        },
+        {
+          "name": "PRODUCTGROUP",
+          "type": "TEXT",
+          "description": "Product group (vendor / product line). Cloud products and subscriptions are these groups: 'AWS', 'AWS SERVICES', 'AWS MARKETPLACE', 'MS-AZURE', 'AZURE MARKETPLACE', 'AZURE RESERVATION', 'MICROSOFT CSP', 'GOOGLE CLOUD', 'GOOGLE CLOUD PLATFORM', 'ALIBABA CLOUD', 'HUAWEI CLOUD' and other groups containing 'CLOUD'."
+        },
+        {
+          "name": "BUSINESSBRAND",
+          "type": "TEXT",
+          "description": "Vendor/brand the product is sold under."
+        },
+        {
+          "name": "GTM_DESC",
+          "type": "TEXT",
+          "description": "Go-To-Market route/channel description."
+        },
+        {
+          "name": "SUBGTM_DESC",
+          "type": "TEXT",
+          "description": "Sub-route within GTM_DESC."
+        },
+        {
+          "name": "GEOGRAPHY",
+          "type": "TEXT",
+          "description": "Broadest geography level (~5 values, e.g. 'AFRICA'). Hierarchy: GEOGRAPHY > MAIN_CLUSTER > REGION_CLUSTER > COUNTRYNAME."
+        },
+        {
+          "name": "MAIN_CLUSTER",
+          "type": "TEXT",
+          "description": "Second geography level (~10 values, e.g. 'EAST AFRICA', 'EGYPT & NORTH AFRICA')."
+        },
+        {
+          "name": "CUSTOMERCODE",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "CUSTOMERNAME",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "CUSTOMERGROUPNAME",
+          "type": "TEXT",
+          "description": "Parent/group name of the customer, above CUSTOMERNAME."
+        },
+        {
+          "name": "CUSTOMERSEGMENT",
+          "type": "TEXT",
+          "description": "Customer segment - the customer's own business type: SMB, RETAIL, CORPORATE, CLOUD, SOLAR or OTHERS. It describes who the customer is, NOT what they buy: never use it to find cloud, software or subscription purchases (use the cloud PRODUCTGROUP values, or MATERIALTYPE 'Software'/'Service')."
+        },
+        {
+          "name": "CATEGORY",
+          "type": "TEXT",
+          "description": "Product category. Real values for common terms: security products = 'Sec SW', infrastructure software = 'Infra SW', services = 'Services'. 'Cloud' is NOT a CATEGORY value - cloud products are PRODUCTGROUP values. Endpoint devices have no single CATEGORY value - use MATERIALTYPE = 'Hardware'."
+        },
+        {
+          "name": "BUSINESSLINE",
+          "type": "TEXT",
+          "description": "Business line grouping within the SBU."
+        },
+        {
+          "name": "PAYTERMTYPE",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "COMPANYNAME",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "CITY",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "MISBUSINESSUNIT",
+          "type": "TEXT",
+          "description": "MIS Business Unit used for internal management reporting. Abbreviated 'BU' in questions."
+        },
+        {
+          "name": "PRODUCT",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "PROFITCENTERCODE",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "PROFITCENTERDESC",
+          "type": "TEXT",
+          "description": "Descriptive profit-centre dimension. NOT a profit metric - never aggregate it as money."
+        },
+        {
+          "name": "COUNTRYCODE",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "COUNTRYNAME",
+          "type": "TEXT",
+          "description": "Country of the transaction (~106 values). Use this for 'by country' questions."
+        },
+        {
+          "name": "POSTINGDATE",
+          "type": "TEXT",
+          "description": "GL posting date. This view is transaction-level detail, unlike the other summary views."
+        },
+        {
+          "name": "ASSIGNMENTNUMBER",
+          "type": "TEXT",
+          "description": "Document assignment reference."
+        },
+        {
+          "name": "DOCUMENTNUMBER",
+          "type": "TEXT",
+          "description": "Accounting document number - transaction identifier, not a metric."
+        },
+        {
+          "name": "DCINDICATOR",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "GROSSMARGIN_GROUP",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "DOCUMENTCURRENCY",
+          "type": "TEXT",
+          "description": "Currency of the source document, paired with AMOUNTINDC."
+        },
+        {
+          "name": "LOCALCURRENCY",
+          "type": "TEXT",
+          "description": "Local/reporting currency, paired with AMOUNTINLC."
+        },
+        {
+          "name": "GLACCOUNT",
+          "type": "TEXT",
+          "description": "General-ledger account code."
+        },
+        {
+          "name": "ITEMTEXT",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "ENTRYDATE",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "ENTRYTIME",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "USERNAME",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "LONGTEXT",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "SEARCHTERM",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "REGION_CLUSTER",
+          "type": "TEXT",
+          "description": "Sales region cluster (~13 values). Use for 'region' or 'cluster' questions."
+        },
+        {
+          "name": "AMOUNTINDC",
+          "type": "NUMBER",
+          "description": "GL amount in document currency. Signed, credits negative."
+        },
+        {
+          "name": "AMOUNTINLC",
+          "type": "NUMBER",
+          "description": "GL amount in local currency. Signed, credits negative."
+        },
+        {
+          "name": "ACTUAL_SALES",
+          "type": "NUMBER",
+          "description": "Net sales at GL level. Reconciles to VW_GENAI_REVENUE_SUMMARY.NETSALES_FP for the same period."
+        },
+        {
+          "name": "TM",
+          "type": "NUMBER",
+          "description": "Transaction margin. Often NEGATIVE. This is the transaction-margin column - NOT TRANSFER_MARGIN."
+        },
+        {
+          "name": "GROSSMARGIN",
+          "type": "NUMBER",
+          "description": "Gross margin at GL level."
+        },
+        {
+          "name": "GM_AFTER_ALL_PROVISIONS",
+          "type": "NUMBER",
+          "description": "Gross margin after all provisions."
+        },
+        {
+          "name": "SALES_VALUE",
+          "type": "NUMBER",
+          "description": "Gross sales value before margin adjustments; slightly higher than ACTUAL_SALES."
+        },
+        {
+          "name": "NEWORC",
+          "type": "NUMBER",
+          "description": "Numeric measure (summed), not a category flag despite the name."
+        },
+        {
+          "name": "PROVISION_COGS",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "BACKENDS_INCOME",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "BACKEND_PASS_THROUGH",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "BACKEND_SUPPORT_SUBSIDY",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "BACKEND_SUPPORT_RP",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "VENDOR_SUPPORT",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "TRANSFER_MARGIN",
+          "type": "NUMBER",
+          "description": "Sums to zero across the data - unpopulated. Do not use; for transaction margin use TM."
+        },
+        {
+          "name": "WHT_CHARGES",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "VAT_OTHER_CHARGES",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "PRICE_REBATES",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "PRICE_REBATES_PASS_THROUGH",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "RETAIL_REBATES",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "PRICE_PROTECTION_DIFFERENCE",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "ADVT_EXPENSES",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "FREIGHT_EXPENSES",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "INVENTORY_WRITEOFF",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "FOREX_PG",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "KOPA_SERVICE",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "LC_CHARGES",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "FACTORING_CHARGES",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "TRAVEL_CHARGES_PG",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "OTHERS",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "SALES_PROMOTION",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "NET_STOCK_PROVISION",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "OPENING_PROVISIONS",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "CLOSING_PROVISIONS",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "ACTUAL_GM_AFTER_STOCK_PROVISIONING",
+          "type": "NUMBER",
+          "description": "Gross margin after stock provisioning only - narrower than GM_AFTER_ALL_PROVISIONS."
+        },
+        {
+          "name": "NET_AR",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "ALLOWANCE_FOR_VR",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "ALLOWANCE_FOR_BAD_DEBTS",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "EMAILID",
+          "type": "TEXT",
+          "description": "Row-level access key. The view joins an employee-access table, emitting one row per entitled user, so metrics multiply unless you always filter EMAILID = '<user email>'."
+        }
+      ],
+      "insight_columns": [
+        "SBU",
+        "MISBUSINESSUNIT",
+        "BUSINESSBRAND",
+        "GTM_DESC",
+        "SUBGTM_DESC",
+        "CATEGORY",
+        "CUSTOMERNAME",
+        "CUSTOMERGROUPNAME",
+        "CUSTOMERSEGMENT",
+        "PRODUCTGROUP",
+        "BUSINESSLINE",
+        "MAIN_CLUSTER",
+        "REGION_CLUSTER",
+        "COUNTRYNAME",
+        "ACTUAL_SALES",
+        "GROSSMARGIN",
+        "TM",
+        "GM_AFTER_ALL_PROVISIONS",
+        "BACKENDS_INCOME",
+        "PRICE_REBATES",
+        "FREIGHT_EXPENSES"
+      ]
+    },
+    {
+      "table": "HEXA_DEV.VW_GENAI_INVENTORY_SUMMARY",
+      "description": null,
+      "columns": [
+        {
+          "name": "FINANCIALYEAR",
+          "type": "NUMBER",
+          "description": "Financial year (Apr-Mar) stored as the END year: 2026 = Apr 2025 to Mar 2026. Verified against FY_MONTHNO/CALENDERYEAR."
+        },
+        {
+          "name": "FINANCIALQUARTER",
+          "type": "TEXT",
+          "description": "Financial quarter: Q1 = Apr-Jun, Q2 = Jul-Sep, Q3 = Oct-Dec, Q4 = Jan-Mar. NOT a calendar quarter."
+        },
+        {
+          "name": "HALFYEARLY",
+          "type": "TEXT",
+          "description": "Financial half-year: H1 = Apr-Sep, H2 = Oct-Mar."
+        },
+        {
+          "name": "CALENDARMTH",
+          "type": "TEXT",
+          "description": "Full calendar month name, e.g. 'January', 'April'. Spelled CALENDAR here, unlike CALENDERYEAR."
+        },
+        {
+          "name": "CALENDERYEAR",
+          "type": "NUMBER",
+          "description": "Calendar year (Jan-Dec) of the record. Note the misspelling CALENDER. Differs from FINANCIALYEAR, which is the Apr-Mar fiscal year."
+        },
+        {
+          "name": "FY_MONTHNO",
+          "type": "NUMBER",
+          "description": "Month number within the financial year: 1 = April through 12 = March. A complete financial year has MAX(FY_MONTHNO) = 12."
+        },
+        {
+          "name": "QUARTER_RANK",
+          "type": "NUMBER",
+          "description": "REVERSE month position within the financial quarter: 1 = last month of the quarter, 3 = first. NOT a quarter number."
+        },
+        {
+          "name": "HALFYEAR_RANK",
+          "type": "NUMBER",
+          "description": "REVERSE month position within the financial half-year: 1 = last month (Sep for H1, Mar for H2), 6 = first."
+        },
+        {
+          "name": "MONTH_YEAR",
+          "type": "TEXT",
+          "description": "Month-year label formatted 'Mon,YY', e.g. 'Apr,24'."
+        },
+        {
+          "name": "COMPANYNAME",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "YEAR_RANK",
+          "type": "NUMBER",
+          "description": "REVERSE month position within the financial year: 1 = March (closing month), 12 = April. Filter YEAR_RANK = 1 for year-end closing balances."
+        },
+        {
+          "name": "SBU",
+          "type": "TEXT",
+          "description": "Strategic Business Unit - top-level business segmentation."
+        },
+        {
+          "name": "MISBUSINESSUNIT",
+          "type": "TEXT",
+          "description": "MIS Business Unit used for internal management reporting. Abbreviated 'BU' in questions."
+        },
+        {
+          "name": "REGION_CLUSTER",
+          "type": "TEXT",
+          "description": "Sales region cluster (~13 values). Use for 'region' or 'cluster' questions."
+        },
+        {
+          "name": "COUNTRYNAME",
+          "type": "TEXT",
+          "description": "Country of the transaction (~106 values). Use this for 'by country' questions."
+        },
+        {
+          "name": "BUSINESSBRAND",
+          "type": "TEXT",
+          "description": "Vendor/brand the product is sold under."
+        },
+        {
+          "name": "MATERIALTYPE",
+          "type": "TEXT",
+          "description": "Material classification: 'Hardware' or 'Software'. Endpoints / devices (laptops, notebooks, desktops, mobiles, tablets) are 'Hardware'; software licences and cloud subscriptions are 'Software' or 'Service'."
+        },
+        {
+          "name": "STOCKTYPE",
+          "type": "TEXT",
+          "description": "Stock category: 'B2B', 'RR' (Run Rate) or 'others'. Aligns with GROUPTYPE in the revenue view."
+        },
+        {
+          "name": "PROFITCENTERDESC",
+          "type": "TEXT",
+          "description": "Descriptive profit-centre dimension. NOT a profit metric - never aggregate it as money."
+        },
+        {
+          "name": "CUSTOMERGROUPNAME",
+          "type": "TEXT",
+          "description": "Parent/group name of the customer, above CUSTOMERNAME."
+        },
+        {
+          "name": "CUSTOMERNAME",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "CATEGORY",
+          "type": "TEXT",
+          "description": "Product category. Real values for common terms: security products = 'Sec SW', infrastructure software = 'Infra SW', services = 'Services'. 'Cloud' is NOT a CATEGORY value - cloud products are PRODUCTGROUP values. Endpoint devices have no single CATEGORY value - use MATERIALTYPE = 'Hardware'."
+        },
+        {
+          "name": "GEOGRAPHY",
+          "type": "TEXT",
+          "description": "Broadest geography level (~5 values, e.g. 'AFRICA'). Hierarchy: GEOGRAPHY > MAIN_CLUSTER > REGION_CLUSTER > COUNTRYNAME."
+        },
+        {
+          "name": "PRODUCTGROUP",
+          "type": "TEXT",
+          "description": "Product group (vendor / product line). Cloud products and subscriptions are these groups: 'AWS', 'AWS SERVICES', 'AWS MARKETPLACE', 'MS-AZURE', 'AZURE MARKETPLACE', 'AZURE RESERVATION', 'MICROSOFT CSP', 'GOOGLE CLOUD', 'GOOGLE CLOUD PLATFORM', 'ALIBABA CLOUD', 'HUAWEI CLOUD' and other groups containing 'CLOUD'."
+        },
+        {
+          "name": "PRODUCT",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "MAIN_CLUSTER",
+          "type": "TEXT",
+          "description": "Second geography level (~10 values, e.g. 'EAST AFRICA', 'EGYPT & NORTH AFRICA')."
+        },
+        {
+          "name": "NETSALES_FP",
+          "type": "NUMBER",
+          "description": "Net sales for the financial period - the standard revenue metric."
+        },
+        {
+          "name": "INVENTORYVALUE",
+          "type": "NUMBER",
+          "description": "Closing inventory value for the period. Combine with YEAR_RANK = 1 for the year-end position. Inventory is recorded against a CUSTOMERNAME (every non-zero inventory row has a real customer), so it can be summed per customer/partner and compared with that customer's sales."
+        },
+        {
+          "name": "INVENTORYQUANTITY",
+          "type": "NUMBER",
+          "description": "Units of inventory held, paired with INVENTORYVALUE."
+        },
+        {
+          "name": "E_INVENTORYVALUE",
+          "type": "NUMBER",
+          "description": "Near-duplicate of INVENTORYVALUE - the two agree to within ~0.00002% (FY2026 closing: 324,521,549.88 vs 324,521,489.21). Prefer INVENTORYVALUE unless the question explicitly asks for the E_ variant."
+        },
+        {
+          "name": "MONTH_PROJECTION0TO30",
+          "type": "NUMBER",
+          "description": "Ageing band of inventory value AS AT the reporting month. The MONTH_PROJECTION* family (0TO30, 31TO60, 61TO90, 91TO120, 121TO180, 181TO270, 271TO360, \"Month_Projection>360\") sums exactly to INVENTORYVALUE."
+        },
+        {
+          "name": "MONTH_PROJECTION31TO60",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "MONTH_PROJECTION61TO90",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "MONTH_PROJECTION91TO120",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "MONTH_PROJECTION121TO180",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "MONTH_PROJECTION181TO270",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "MONTH_PROJECTION271TO360",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "Month_Projection>360",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "PROJECTION0TO30",
+          "type": "NUMBER",
+          "description": "Ageing band of a FORWARD projection of inventory value; bands sit systematically older than the MONTH_PROJECTION* equivalents. The PROJECTION* family also sums exactly to INVENTORYVALUE - do not mix the two families in one total."
+        },
+        {
+          "name": "PROJECTION31TO60",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "PROJECTION61TO90",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "PROJECTION91TO120",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "PROJECTION121TO180",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "PROJECTION181TO270",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "PROJECTION271TO360",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "Projection>360",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "MONTH_PROVISION0TO90",
+          "type": "NUMBER",
+          "description": "Stock-provision amount by age band as at the reporting month. Only the oldest bands carry value; the 0TO90 band is always zero."
+        },
+        {
+          "name": "MONTH_PROVISION91TO120",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "MONTH_PROVISION121TO180",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "MONTH_PROVISION181TO270",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "MONTH_PROVISION271TO360",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "Month_Provision>360",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "PROVISION0TO90",
+          "type": "NUMBER",
+          "description": "Projected stock-provision amount by age band. Only 271TO360 and \"Provision>360\" are populated - provisioning applies to aged stock only, so this 0TO90 column is always zero."
+        },
+        {
+          "name": "PROVISION91TO120",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "PROVISION121TO180",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "PROVISION181TO270",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "PROVISION271TO360",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "Provision>360",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_AGE30",
+          "type": "NUMBER",
+          "description": "Ageing band of inventory by age in days. The E_AGE* family (30, 60, 90, 120, 180, 270, 360, \">E_Age360\") totals close to but slightly below INVENTORYVALUE."
+        },
+        {
+          "name": "E_AGE60",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_AGE90",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_AGE120",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_AGE180",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_AGE270",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_AGE360",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": ">E_Age360",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_MONTH_PROJECTION0TO30",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_MONTH_PROJECTION31TO60",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_MONTH_PROJECTION61TO90",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_MONTH_PROJECTION91TO120",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_MONTH_PROJECTION121TO180",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_MONTH_PROJECTION181TO270",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_MONTH_PROJECTION271TO360",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_Month_Projection>360",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_PROJECTION0TO30",
+          "type": "NUMBER",
+          "description": "'E_' variant of the PROJECTION* family. The E_ prefixed measures mirror the non-prefixed ones and are largely duplicates - prefer the non-prefixed columns unless the question explicitly needs them."
+        },
+        {
+          "name": "E_PROJECTION31TO60",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_PROJECTION61TO90",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_PROJECTION91TO120",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_PROJECTION121TO180",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_PROJECTION181TO270",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_PROJECTION271TO360",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_Projection>360",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_MONTH_PROVISION0TO90",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_MONTH_PROVISION91TO120",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_MONTH_PROVISION121TO180",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_MONTH_PROVISION181TO270",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_MONTH_PROVISION271TO360",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_Month_Provision>360",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_PROVISION0TO90",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_PROVISION91TO120",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_PROVISION121TO180",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_PROVISION181TO270",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_PROVISION271TO360",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_Provision>360",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "EMAILID",
+          "type": "TEXT",
+          "description": "Row-level access key. The view joins an employee-access table, emitting one row per entitled user, so metrics multiply unless you always filter EMAILID = '<user email>'."
+        }
+      ],
+      "insight_columns": [
+        "SBU",
+        "MISBUSINESSUNIT",
+        "BUSINESSBRAND",
+        "CATEGORY",
+        "CUSTOMERNAME",
+        "CUSTOMERGROUPNAME",
+        "PRODUCTGROUP",
+        "MATERIALTYPE",
+        "STOCKTYPE",
+        "MAIN_CLUSTER",
+        "COUNTRYNAME",
+        "INVENTORYVALUE",
+        "INVENTORYQUANTITY",
+        "NETSALES_FP",
+        "E_INVENTORYVALUE"
+      ]
+    },
+    {
+      "table": "HEXA_DEV.VW_GENAI_NWC_SUMMARY",
+      "description": "NWC summary view with financial period, segmentation, and working-capital metrics.",
+      "columns": [
+        {
+          "name": "FINANCIALYEAR",
+          "type": "NUMBER(38,0)",
+          "description": "Financial year (Apr-Mar) stored as the END year: 2026 = Apr 2025 to Mar 2026. Verified against FY_MONTHNO/CALENDERYEAR."
+        },
+        {
+          "name": "CALENDERYEAR",
+          "type": "NUMBER",
+          "description": "Calendar year (Jan-Dec) of the record. Note the misspelling CALENDER. Differs from FINANCIALYEAR, which is the Apr-Mar fiscal year."
+        },
+        {
+          "name": "HALFYEARLY",
+          "type": "VARCHAR(16777216)",
+          "description": "Financial half-year: H1 = Apr-Sep, H2 = Oct-Mar."
+        },
+        {
+          "name": "FY_MONTHNO",
+          "type": "NUMBER(38,0)",
+          "description": "Month number within the financial year: 1 = April through 12 = March. A complete financial year has MAX(FY_MONTHNO) = 12."
+        },
+        {
+          "name": "SBU",
+          "type": "VARCHAR(16777216)",
+          "description": "Strategic Business Unit - top-level business segmentation."
+        },
+        {
+          "name": "COUNTRYNAME",
+          "type": "VARCHAR(16777216)",
+          "description": "Country of the transaction (~106 values). Use this for 'by country' questions."
+        },
+        {
+          "name": "MAIN_CLUSTER",
+          "type": "VARCHAR(16777216)",
+          "description": "Second geography level (~10 values, e.g. 'EAST AFRICA', 'EGYPT & NORTH AFRICA')."
+        },
+        {
+          "name": "BUSINESSBRAND",
+          "type": "VARCHAR(16777216)",
+          "description": "Vendor/brand the product is sold under."
+        },
+        {
+          "name": "CATEGORY",
+          "type": "VARCHAR(16777216)",
+          "description": "Product category. Real values for common terms: security products = 'Sec SW', infrastructure software = 'Infra SW', services = 'Services'. 'Cloud' is NOT a CATEGORY value - cloud products are PRODUCTGROUP values. Endpoint devices have no single CATEGORY value - use MATERIALTYPE = 'Hardware'."
+        },
+        {
+          "name": "REGION",
+          "type": "VARCHAR(16777216)",
+          "description": "Geographic region (~12 values). NOT the same as REGION_CLUSTER - a country can map to different values in each."
+        },
+        {
+          "name": "GTM",
+          "type": "VARCHAR(16777216)",
+          "description": "Go-To-Market route code; GTM_DESC is its description."
+        },
+        {
+          "name": "GTM_DESC",
+          "type": "VARCHAR(16777216)",
+          "description": "Go-To-Market route/channel description."
+        },
+        {
+          "name": "NOOFDAYS",
+          "type": "NUMBER(38,0)",
+          "description": "Number of days in the period. Used as the divisor in DIO/DSO-style day calculations, not as a metric on its own."
+        },
+        {
+          "name": "YEAR_RANK",
+          "type": "NUMBER(38,0)",
+          "description": "REVERSE month position within the financial year: 1 = March (closing month), 12 = April. Filter YEAR_RANK = 1 for year-end closing balances."
+        },
+        {
+          "name": "FINANCIALQUARTER",
+          "type": "VARCHAR(16777216)",
+          "description": "Financial quarter: Q1 = Apr-Jun, Q2 = Jul-Sep, Q3 = Oct-Dec, Q4 = Jan-Mar. NOT a calendar quarter."
+        },
+        {
+          "name": "CALENDARMTH",
+          "type": "VARCHAR(16777216)",
+          "description": "Full calendar month name, e.g. 'January', 'April'. Spelled CALENDAR here, unlike CALENDERYEAR."
+        },
+        {
+          "name": "MISBUSINESSUNIT",
+          "type": "VARCHAR(16777216)",
+          "description": "MIS Business Unit used for internal management reporting. Abbreviated 'BU' in questions."
+        },
+        {
+          "name": "QUARTER_RANK",
+          "type": "NUMBER(38,0)",
+          "description": "REVERSE month position within the financial quarter: 1 = last month of the quarter, 3 = first. NOT a quarter number."
+        },
+        {
+          "name": "BUSINESSLINE",
+          "type": "VARCHAR(16777216)",
+          "description": "Business line grouping within the SBU."
+        },
+        {
+          "name": "SUBGTM",
+          "type": "VARCHAR(16777216)",
+          "description": "Sub-route code; SUBGTM_DESC is its description."
+        },
+        {
+          "name": "SUBGTM_DESC",
+          "type": "VARCHAR(16777216)",
+          "description": "Sub-route within GTM_DESC."
+        },
+        {
+          "name": "GEOGRAPHY",
+          "type": "VARCHAR(16777216)",
+          "description": "Broadest geography level (~5 values, e.g. 'AFRICA'). Hierarchy: GEOGRAPHY > MAIN_CLUSTER > REGION_CLUSTER > COUNTRYNAME."
+        },
+        {
+          "name": "REGION_CLUSTER",
+          "type": "VARCHAR(16777216)",
+          "description": "Sales region cluster (~13 values). Use for 'region' or 'cluster' questions."
+        },
+        {
+          "name": "PRODUCT",
+          "type": "VARCHAR(16777216)",
+          "description": null
+        },
+        {
+          "name": "DATA_REGION",
+          "type": "VARCHAR(16777216)",
+          "description": "Source data region. The view is already filtered to 'MEA'."
+        },
+        {
+          "name": "NETSALES_FP",
+          "type": "NUMBER(27,2)",
+          "description": "Net sales for the financial period - the standard revenue metric."
+        },
+        {
+          "name": "INVENTORYVALUE",
+          "type": "NUMBER(38,2)",
+          "description": "Closing inventory value for the period. Combine with YEAR_RANK = 1 for the year-end position. Inventory is recorded against a CUSTOMERNAME (every non-zero inventory row has a real customer), so it can be summed per customer/partner and compared with that customer's sales."
+        },
+        {
+          "name": "BUDGET",
+          "type": "FLOAT",
+          "description": "WARNING: effectively unpopulated - sums to ~0 for every financial year in the data. Any revenue-vs-budget answer built on this column will be misleading."
+        },
+        {
+          "name": "PRODUCTGROUP",
+          "type": "VARCHAR(16777216)",
+          "description": "Product group (vendor / product line). Cloud products and subscriptions are these groups: 'AWS', 'AWS SERVICES', 'AWS MARKETPLACE', 'MS-AZURE', 'AZURE MARKETPLACE', 'AZURE RESERVATION', 'MICROSOFT CSP', 'GOOGLE CLOUD', 'GOOGLE CLOUD PLATFORM', 'ALIBABA CLOUD', 'HUAWEI CLOUD' and other groups containing 'CLOUD'."
+        },
+        {
+          "name": "COUNTRYCODE",
+          "type": "VARCHAR(16777216)",
+          "description": null
+        },
+        {
+          "name": "COMPANYCODE",
+          "type": "VARCHAR(16777216)",
+          "description": null
+        },
+        {
+          "name": "COMPANYNAME",
+          "type": "VARCHAR(16777216)",
+          "description": null
+        },
+        {
+          "name": "CUSTOMERCODE",
+          "type": "VARCHAR(16777216)",
+          "description": null
+        },
+        {
+          "name": "CUSTOMERNAME",
+          "type": "VARCHAR(16777216)",
+          "description": null
+        },
+        {
+          "name": "CUSTOMERAR",
+          "type": "NUMBER(38,2)",
+          "description": "Customer accounts receivable (working-capital view)."
+        },
+        {
+          "name": "VENDORAP",
+          "type": "NUMBER(38,2)",
+          "description": "Vendor accounts payable. Stored NEGATIVE."
+        },
+        {
+          "name": "NETSALESAFTERVAT",
+          "type": "NUMBER(38,2)",
+          "description": "Net sales including VAT, used for receivable-days calculations."
+        },
+        {
+          "name": "VENDORAR",
+          "type": "NUMBER(38,2)",
+          "description": "Vendor accounts receivable (rebates/claims recoverable from vendors)."
+        },
+        {
+          "name": "EMAILID",
+          "type": "VARCHAR(8192)",
+          "description": "Row-level access key. The view joins an employee-access table, emitting one row per entitled user, so metrics multiply unless you always filter EMAILID = '<user email>'."
+        }
+      ],
+      "insight_columns": [
+        "SBU",
+        "MISBUSINESSUNIT",
+        "BUSINESSBRAND",
+        "CATEGORY",
+        "GTM_DESC",
+        "SUBGTM_DESC",
+        "COUNTRYNAME",
+        "CUSTOMERNAME",
+        "MAIN_CLUSTER",
+        "BUSINESSLINE",
+        "PRODUCTGROUP",
+        "NETSALES_FP",
+        "BUDGET",
+        "INVENTORYVALUE",
+        "CUSTOMERAR",
+        "VENDORAP",
+        "NETSALESAFTERVAT",
+        "VENDORAR"
+      ]
+    },
+    {
+      "table": "HEXA_DEV.VW_GENAI_PARTNERBACKLOG_SUMMARY",
+      "description": null,
+      "columns": [
+        {
+          "name": "FINANCIALYEAR",
+          "type": "NUMBER",
+          "description": "Financial year (Apr-Mar) stored as the END year: 2026 = Apr 2025 to Mar 2026. Verified against FY_MONTHNO/CALENDERYEAR."
+        },
+        {
+          "name": "FINANCIALQUARTER",
+          "type": "TEXT",
+          "description": "Financial quarter: Q1 = Apr-Jun, Q2 = Jul-Sep, Q3 = Oct-Dec, Q4 = Jan-Mar. NOT a calendar quarter."
+        },
+        {
+          "name": "HALFYEARLY",
+          "type": "TEXT",
+          "description": "Financial half-year: H1 = Apr-Sep, H2 = Oct-Mar."
+        },
+        {
+          "name": "CALENDARMTH",
+          "type": "TEXT",
+          "description": "Full calendar month name, e.g. 'January', 'April'. Spelled CALENDAR here, unlike CALENDERYEAR."
+        },
+        {
+          "name": "CALENDERYEAR",
+          "type": "NUMBER",
+          "description": "Calendar year (Jan-Dec) of the record. Note the misspelling CALENDER. Differs from FINANCIALYEAR, which is the Apr-Mar fiscal year."
+        },
+        {
+          "name": "FY_MONTHNO",
+          "type": "NUMBER",
+          "description": "Month number within the financial year: 1 = April through 12 = March. A complete financial year has MAX(FY_MONTHNO) = 12."
+        },
+        {
+          "name": "QUARTER_RANK",
+          "type": "NUMBER",
+          "description": "REVERSE month position within the financial quarter: 1 = last month of the quarter, 3 = first. NOT a quarter number."
+        },
+        {
+          "name": "HALFYEAR_RANK",
+          "type": "NUMBER",
+          "description": "REVERSE month position within the financial half-year: 1 = last month (Sep for H1, Mar for H2), 6 = first."
+        },
+        {
+          "name": "MONTH_YEAR",
+          "type": "TEXT",
+          "description": "Month-year label formatted 'Mon,YY', e.g. 'Apr,24'."
+        },
+        {
+          "name": "YEAR_RANK",
+          "type": "NUMBER",
+          "description": "REVERSE month position within the financial year: 1 = March (closing month), 12 = April. Filter YEAR_RANK = 1 for year-end closing balances."
+        },
+        {
+          "name": "DUEDAYS",
+          "type": "NUMBER",
+          "description": "Days the open sales order has been outstanding; drives the AGE buckets."
+        },
+        {
+          "name": "SBU",
+          "type": "TEXT",
+          "description": "Strategic Business Unit - top-level business segmentation."
+        },
+        {
+          "name": "MISBUSINESSUNIT",
+          "type": "TEXT",
+          "description": "MIS Business Unit used for internal management reporting. Abbreviated 'BU' in questions."
+        },
+        {
+          "name": "REGION_CLUSTER",
+          "type": "TEXT",
+          "description": "Sales region cluster (~13 values). Use for 'region' or 'cluster' questions."
+        },
+        {
+          "name": "COUNTRYNAME",
+          "type": "TEXT",
+          "description": "Country of the transaction (~106 values). Use this for 'by country' questions."
+        },
+        {
+          "name": "BUSINESSBRAND",
+          "type": "TEXT",
+          "description": "Vendor/brand the product is sold under."
+        },
+        {
+          "name": "COMPANYNAME",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "PROFITCENTERDESC",
+          "type": "TEXT",
+          "description": "Descriptive profit-centre dimension. NOT a profit metric - never aggregate it as money."
+        },
+        {
+          "name": "CUSTOMERGROUPNAME",
+          "type": "TEXT",
+          "description": "Parent/group name of the customer, above CUSTOMERNAME."
+        },
+        {
+          "name": "CUSTOMERNAME",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "CATEGORY",
+          "type": "TEXT",
+          "description": "Product category. Real values for common terms: security products = 'Sec SW', infrastructure software = 'Infra SW', services = 'Services'. 'Cloud' is NOT a CATEGORY value - cloud products are PRODUCTGROUP values. Endpoint devices have no single CATEGORY value - use MATERIALTYPE = 'Hardware'."
+        },
+        {
+          "name": "GEOGRAPHY",
+          "type": "TEXT",
+          "description": "Broadest geography level (~5 values, e.g. 'AFRICA'). Hierarchy: GEOGRAPHY > MAIN_CLUSTER > REGION_CLUSTER > COUNTRYNAME."
+        },
+        {
+          "name": "PRODUCTGROUP",
+          "type": "TEXT",
+          "description": "Product group (vendor / product line). Cloud products and subscriptions are these groups: 'AWS', 'AWS SERVICES', 'AWS MARKETPLACE', 'MS-AZURE', 'AZURE MARKETPLACE', 'AZURE RESERVATION', 'MICROSOFT CSP', 'GOOGLE CLOUD', 'GOOGLE CLOUD PLATFORM', 'ALIBABA CLOUD', 'HUAWEI CLOUD' and other groups containing 'CLOUD'."
+        },
+        {
+          "name": "PRODUCT",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "MAIN_CLUSTER",
+          "type": "TEXT",
+          "description": "Second geography level (~10 values, e.g. 'EAST AFRICA', 'EGYPT & NORTH AFRICA')."
+        },
+        {
+          "name": "OPENSOVALUE",
+          "type": "NUMBER",
+          "description": "Value of open sales orders (customer-side backlog)."
+        },
+        {
+          "name": "AGE30",
+          "type": "NUMBER",
+          "description": "Ageing bucket of OPENSOVALUE by DUEDAYS. Verified: AGE30 + AGE60 + AGE90 + AGE120 + AGE150 + AGE180 + \">AGE180\" = OPENSOVALUE. Value is concentrated in \">AGE180\"."
+        },
+        {
+          "name": "AGE60",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "AGE90",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "AGE120",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "AGE150",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "AGE180",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": ">AGE180",
+          "type": "NUMBER",
+          "description": "Oldest ageing bucket of OPENSOVALUE (over 180 days). Name starts with '>' so it must be double-quoted in SQL."
+        },
+        {
+          "name": "EMAILID",
+          "type": "TEXT",
+          "description": "Row-level access key. The view joins an employee-access table, emitting one row per entitled user, so metrics multiply unless you always filter EMAILID = '<user email>'."
+        }
+      ],
+      "insight_columns": [
+        "SBU",
+        "MISBUSINESSUNIT",
+        "BUSINESSBRAND",
+        "COMPANYNAME",
+        "GTM_DESC",
+        "SUBGTM_DESC",
+        "CATEGORY",
+        "CUSTOMERNAME",
+        "CUSTOMERGROUPNAME",
+        "PRODUCTGROUP",
+        "COUNTRYNAME",
+        "MAIN_CLUSTER",
+        "OPENSOVALUE",
+        "DUEDAYS"
+      ]
+    },
+    {
+      "table": "HEXA_DEV.VW_GENAI_RECEIVABLES_SUMMARY",
+      "description": null,
+      "columns": [
+        {
+          "name": "FINANCIALYEAR",
+          "type": "NUMBER",
+          "description": "Financial year (Apr-Mar) stored as the END year: 2026 = Apr 2025 to Mar 2026. Verified against FY_MONTHNO/CALENDERYEAR."
+        },
+        {
+          "name": "CALENDERYEAR",
+          "type": "NUMBER",
+          "description": "Calendar year (Jan-Dec) of the record. Note the misspelling CALENDER. Differs from FINANCIALYEAR, which is the Apr-Mar fiscal year."
+        },
+        {
+          "name": "REGION_CLUSTER",
+          "type": "TEXT",
+          "description": "Sales region cluster (~13 values). Use for 'region' or 'cluster' questions."
+        },
+        {
+          "name": "COUNTRYNAME",
+          "type": "TEXT",
+          "description": "Country of the transaction (~106 values). Use this for 'by country' questions."
+        },
+        {
+          "name": "CUSTOMERCODE",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "CUSTOMERNAME",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "CUSTOMERSEGMENT",
+          "type": "TEXT",
+          "description": "Customer segment - the customer's own business type: SMB, RETAIL, CORPORATE, CLOUD, SOLAR or OTHERS. It describes who the customer is, NOT what they buy: never use it to find cloud, software or subscription purchases (use the cloud PRODUCTGROUP values, or MATERIALTYPE 'Software'/'Service')."
+        },
+        {
+          "name": "BUSINESSBRAND",
+          "type": "TEXT",
+          "description": "Vendor/brand the product is sold under."
+        },
+        {
+          "name": "GTM_DESC",
+          "type": "TEXT",
+          "description": "Go-To-Market route/channel description."
+        },
+        {
+          "name": "SUBGTM_DESC",
+          "type": "TEXT",
+          "description": "Sub-route within GTM_DESC."
+        },
+        {
+          "name": "FINANCIALQUARTER",
+          "type": "TEXT",
+          "description": "Financial quarter: Q1 = Apr-Jun, Q2 = Jul-Sep, Q3 = Oct-Dec, Q4 = Jan-Mar. NOT a calendar quarter."
+        },
+        {
+          "name": "FY_MONTHNO",
+          "type": "NUMBER",
+          "description": "Month number within the financial year: 1 = April through 12 = March. A complete financial year has MAX(FY_MONTHNO) = 12."
+        },
+        {
+          "name": "CALENDARMTH",
+          "type": "TEXT",
+          "description": "Full calendar month name, e.g. 'January', 'April'. Spelled CALENDAR here, unlike CALENDERYEAR."
+        },
+        {
+          "name": "MISBUSINESSUNIT",
+          "type": "TEXT",
+          "description": "MIS Business Unit used for internal management reporting. Abbreviated 'BU' in questions."
+        },
+        {
+          "name": "BUSINESSLINE",
+          "type": "TEXT",
+          "description": "Business line grouping within the SBU."
+        },
+        {
+          "name": "CATEGORY",
+          "type": "TEXT",
+          "description": "Product category. Real values for common terms: security products = 'Sec SW', infrastructure software = 'Infra SW', services = 'Services'. 'Cloud' is NOT a CATEGORY value - cloud products are PRODUCTGROUP values. Endpoint devices have no single CATEGORY value - use MATERIALTYPE = 'Hardware'."
+        },
+        {
+          "name": "SBU",
+          "type": "TEXT",
+          "description": "Strategic Business Unit - top-level business segmentation."
+        },
+        {
+          "name": "GEOGRAPHY",
+          "type": "TEXT",
+          "description": "Broadest geography level (~5 values, e.g. 'AFRICA'). Hierarchy: GEOGRAPHY > MAIN_CLUSTER > REGION_CLUSTER > COUNTRYNAME."
+        },
+        {
+          "name": "PRODUCTGROUP",
+          "type": "TEXT",
+          "description": "Product group (vendor / product line). Cloud products and subscriptions are these groups: 'AWS', 'AWS SERVICES', 'AWS MARKETPLACE', 'MS-AZURE', 'AZURE MARKETPLACE', 'AZURE RESERVATION', 'MICROSOFT CSP', 'GOOGLE CLOUD', 'GOOGLE CLOUD PLATFORM', 'ALIBABA CLOUD', 'HUAWEI CLOUD' and other groups containing 'CLOUD'."
+        },
+        {
+          "name": "QUARTER_RANK",
+          "type": "NUMBER",
+          "description": "REVERSE month position within the financial quarter: 1 = last month of the quarter, 3 = first. NOT a quarter number."
+        },
+        {
+          "name": "DUETYPE",
+          "type": "TEXT",
+          "description": "CRITICAL SPLIT: 'CustomerAR', 'VendorAP' or 'VendorAR'. VendorAP amounts are NEGATIVE, so aggregating without filtering DUETYPE nets payables against receivables. Filter DUETYPE = 'CustomerAR' for customer receivables."
+        },
+        {
+          "name": "YEAR_RANK",
+          "type": "NUMBER",
+          "description": "REVERSE month position within the financial year: 1 = March (closing month), 12 = April. Filter YEAR_RANK = 1 for year-end closing balances."
+        },
+        {
+          "name": "HALFYEARLY",
+          "type": "TEXT",
+          "description": "Financial half-year: H1 = Apr-Sep, H2 = Oct-Mar."
+        },
+        {
+          "name": "PRODUCT",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "HALFYEAR_RANK",
+          "type": "NUMBER",
+          "description": "REVERSE month position within the financial half-year: 1 = last month (Sep for H1, Mar for H2), 6 = first."
+        },
+        {
+          "name": "DATA_REGION",
+          "type": "TEXT",
+          "description": "Source data region. Every view is already filtered to 'MEA', so this is constant."
+        },
+        {
+          "name": "COUNTRYCODE",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "COMPANYCODE",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "COMPANYNAME",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "MAIN_CLUSTER",
+          "type": "TEXT",
+          "description": "Second geography level (~10 values, e.g. 'EAST AFRICA', 'EGYPT & NORTH AFRICA')."
+        },
+        {
+          "name": "MONTH_YEAR",
+          "type": "TEXT",
+          "description": "Month-year label formatted 'Mon,YY', e.g. 'Apr,24'."
+        },
+        {
+          "name": "REGION",
+          "type": "TEXT",
+          "description": "Geographic region (~12 values). NOT the same as REGION_CLUSTER - a country can map to different values in each."
+        },
+        {
+          "name": "DUEAMOUNT",
+          "type": "NUMBER",
+          "description": "Total outstanding balance for the DUETYPE. Verified: DUEAMOUNT = NOTDUE + OVERDUE."
+        },
+        {
+          "name": "OVERDUE",
+          "type": "NUMBER",
+          "description": "Portion of DUEAMOUNT past its due date. Verified: equals DUEVALUE7 + DUEVALUE14 + DUEVALUE42 + DUEVALUE43."
+        },
+        {
+          "name": "DUEVALUE43",
+          "type": "NUMBER",
+          "description": "Overdue ageing bucket, oldest band (about 43+ days past due)."
+        },
+        {
+          "name": "DUEVALUE7",
+          "type": "NUMBER",
+          "description": "Overdue ageing bucket, earliest band (about 1-7 days past due). The four DUEVALUE columns sum to OVERDUE."
+        },
+        {
+          "name": "DUEVALUE14",
+          "type": "NUMBER",
+          "description": "Overdue ageing bucket, second band (about 8-14 days past due)."
+        },
+        {
+          "name": "DUEVALUE42",
+          "type": "NUMBER",
+          "description": "Overdue ageing bucket, third band (about 15-42 days past due)."
+        },
+        {
+          "name": "NOTDUE",
+          "type": "NUMBER",
+          "description": "Portion of DUEAMOUNT not yet past its due date."
+        },
+        {
+          "name": "EMAILID",
+          "type": "TEXT",
+          "description": "Row-level access key. The view joins an employee-access table, emitting one row per entitled user, so metrics multiply unless you always filter EMAILID = '<user email>'."
+        }
+      ],
+      "insight_columns": [
+        "SBU",
+        "MISBUSINESSUNIT",
+        "BUSINESSBRAND",
+        "GTM_DESC",
+        "SUBGTM_DESC",
+        "CATEGORY",
+        "CUSTOMERNAME",
+        "CUSTOMERSEGMENT",
+        "PRODUCTGROUP",
+        "BUSINESSLINE",
+        "COUNTRYNAME",
+        "MAIN_CLUSTER",
+        "DUEAMOUNT",
+        "OVERDUE",
+        "NOTDUE"
+      ]
+    },
+    {
+      "table": "HEXA_DEV.VW_GENAI_REVENUE_SUMMARY",
+      "description": null,
+      "columns": [
+        {
+          "name": "FINANCIALYEAR",
+          "type": "NUMBER",
+          "description": "Financial year (Apr-Mar) stored as the END year: 2026 = Apr 2025 to Mar 2026. Verified against FY_MONTHNO/CALENDERYEAR."
+        },
+        {
+          "name": "FINANCIALQUARTER",
+          "type": "TEXT",
+          "description": "Financial quarter: Q1 = Apr-Jun, Q2 = Jul-Sep, Q3 = Oct-Dec, Q4 = Jan-Mar. NOT a calendar quarter."
+        },
+        {
+          "name": "CALENDERYEAR",
+          "type": "NUMBER",
+          "description": "Calendar year (Jan-Dec) of the record. Note the misspelling CALENDER. Differs from FINANCIALYEAR, which is the Apr-Mar fiscal year."
+        },
+        {
+          "name": "CALENDARMTH",
+          "type": "TEXT",
+          "description": "Full calendar month name, e.g. 'January', 'April'. Spelled CALENDAR here, unlike CALENDERYEAR."
+        },
+        {
+          "name": "FY_MONTHNO",
+          "type": "NUMBER",
+          "description": "Month number within the financial year: 1 = April through 12 = March. A complete financial year has MAX(FY_MONTHNO) = 12."
+        },
+        {
+          "name": "MAIN_CLUSTER",
+          "type": "TEXT",
+          "description": "Second geography level (~10 values, e.g. 'EAST AFRICA', 'EGYPT & NORTH AFRICA')."
+        },
+        {
+          "name": "SBU",
+          "type": "TEXT",
+          "description": "Strategic Business Unit - top-level business segmentation."
+        },
+        {
+          "name": "REGION",
+          "type": "TEXT",
+          "description": "Geographic region (~12 values). NOT the same as REGION_CLUSTER - a country can map to different values in each."
+        },
+        {
+          "name": "COUNTRYNAME",
+          "type": "TEXT",
+          "description": "Country of the transaction (~106 values). Use this for 'by country' questions."
+        },
+        {
+          "name": "COUNTRY_LOCATION",
+          "type": "TEXT",
+          "description": "NOT a country. Billing-location mode with only two values: 'Onshore Billing' and 'Offshore Billing'. For country questions use COUNTRYNAME."
+        },
+        {
+          "name": "MISBUSINESSUNIT",
+          "type": "TEXT",
+          "description": "MIS Business Unit used for internal management reporting. Abbreviated 'BU' in questions."
+        },
+        {
+          "name": "BUSINESSBRAND",
+          "type": "TEXT",
+          "description": "Vendor/brand the product is sold under."
+        },
+        {
+          "name": "GTM_DESC",
+          "type": "TEXT",
+          "description": "Go-To-Market route/channel description."
+        },
+        {
+          "name": "FREIGHT_CATEGORY",
+          "type": "TEXT",
+          "description": "NOT freight or shipping cost. A product-category label such as 'Accessories', 'Mobile', 'Software', 'Notebooks'."
+        },
+        {
+          "name": "GROUPTYPE",
+          "type": "TEXT",
+          "description": "Business grouping: 'RunRate', 'B2B' or 'Service'. Corresponds to STOCKTYPE ('RR'/'B2B') in the inventory view."
+        },
+        {
+          "name": "ORDERTYPE",
+          "type": "TEXT",
+          "description": "Derived label, CONCAT(SALESORDERTYPE, '- ', SALESORDERTYPEDESC). Use SALESORDERTYPE or SALESORDERTYPEDESC for the raw parts."
+        },
+        {
+          "name": "BILLINGTYPE",
+          "type": "TEXT",
+          "description": "Billing channel, only two values: 'Online' and 'Offline'."
+        },
+        {
+          "name": "CUSTOMERENDINDUSTRY",
+          "type": "TEXT",
+          "description": "Industry of the end customer."
+        },
+        {
+          "name": "CUSTOMERENDNAME",
+          "type": "TEXT",
+          "description": "End-customer name (the customer of the direct customer)."
+        },
+        {
+          "name": "PAYTERMTYPE",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "MATERIALTYPE",
+          "type": "TEXT",
+          "description": "Material classification: 'Hardware', 'Software' or 'Service'. Endpoints / devices (laptops, notebooks, desktops, mobiles, tablets) are 'Hardware'; software licences and cloud subscriptions are 'Software' or 'Service'."
+        },
+        {
+          "name": "MATERIALNO",
+          "type": "TEXT",
+          "description": "Material/SKU code."
+        },
+        {
+          "name": "MATERIALDESC",
+          "type": "TEXT",
+          "description": "Material/SKU description."
+        },
+        {
+          "name": "CUSTOMERNAME",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "COMPANYNAME",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "PRODUCTGROUP",
+          "type": "TEXT",
+          "description": "Product group (vendor / product line). Cloud products and subscriptions are these groups: 'AWS', 'AWS SERVICES', 'AWS MARKETPLACE', 'MS-AZURE', 'AZURE MARKETPLACE', 'AZURE RESERVATION', 'MICROSOFT CSP', 'GOOGLE CLOUD', 'GOOGLE CLOUD PLATFORM', 'ALIBABA CLOUD', 'HUAWEI CLOUD' and other groups containing 'CLOUD'."
+        },
+        {
+          "name": "PRODUCT",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "GEOGRAPHY",
+          "type": "TEXT",
+          "description": "Broadest geography level (~5 values, e.g. 'AFRICA'). Hierarchy: GEOGRAPHY > MAIN_CLUSTER > REGION_CLUSTER > COUNTRYNAME."
+        },
+        {
+          "name": "SUBGTM_DESC",
+          "type": "TEXT",
+          "description": "Sub-route within GTM_DESC."
+        },
+        {
+          "name": "HALFYEAR_RANK",
+          "type": "NUMBER",
+          "description": "REVERSE month position within the financial half-year: 1 = last month (Sep for H1, Mar for H2), 6 = first."
+        },
+        {
+          "name": "MONTH_YEAR",
+          "type": "TEXT",
+          "description": "Month-year label formatted 'Mon,YY', e.g. 'Apr,24'."
+        },
+        {
+          "name": "SALESORDERTYPE",
+          "type": "TEXT",
+          "description": "Raw sales order type code; ORDERTYPE is this concatenated with SALESORDERTYPEDESC."
+        },
+        {
+          "name": "SALESORDERTYPEDESC",
+          "type": "TEXT",
+          "description": "Description of SALESORDERTYPE."
+        },
+        {
+          "name": "DOMICILE_COUNTRYNAME",
+          "type": "TEXT",
+          "description": "Customer's domicile/registered country, distinct from COUNTRYNAME (the transacting country)."
+        },
+        {
+          "name": "REGION_CLUSTER",
+          "type": "TEXT",
+          "description": "Sales region cluster (~13 values). Use for 'region' or 'cluster' questions."
+        },
+        {
+          "name": "CUSTOMERGROUPNAME",
+          "type": "TEXT",
+          "description": "Parent/group name of the customer, above CUSTOMERNAME."
+        },
+        {
+          "name": "CUSTOMERSEGMENT",
+          "type": "TEXT",
+          "description": "Customer segment - the customer's own business type: SMB, RETAIL, CORPORATE, CLOUD, SOLAR or OTHERS. It describes who the customer is, NOT what they buy: never use it to find cloud, software or subscription purchases (use the cloud PRODUCTGROUP values, or MATERIALTYPE 'Software'/'Service')."
+        },
+        {
+          "name": "SALESPERSONNAME",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "CATEGORY",
+          "type": "TEXT",
+          "description": "Product category. Real values for common terms: security products = 'Sec SW', infrastructure software = 'Infra SW', services = 'Services'. 'Cloud' is NOT a CATEGORY value - cloud products are PRODUCTGROUP values. Endpoint devices have no single CATEGORY value - use MATERIALTYPE = 'Hardware'."
+        },
+        {
+          "name": "QUARTER_RANK",
+          "type": "NUMBER",
+          "description": "REVERSE month position within the financial quarter: 1 = last month of the quarter, 3 = first. NOT a quarter number."
+        },
+        {
+          "name": "HALFYEARLY",
+          "type": "TEXT",
+          "description": "Financial half-year: H1 = Apr-Sep, H2 = Oct-Mar."
+        },
+        {
+          "name": "YEAR_RANK",
+          "type": "NUMBER",
+          "description": "REVERSE month position within the financial year: 1 = March (closing month), 12 = April. Filter YEAR_RANK = 1 for year-end closing balances."
+        },
+        {
+          "name": "NETSALES_FP",
+          "type": "NUMBER",
+          "description": "Net sales for the financial period - the standard revenue metric."
+        },
+        {
+          "name": "GROSSMARGIN_FP",
+          "type": "NUMBER",
+          "description": "Gross margin for the financial period."
+        },
+        {
+          "name": "TRANSMARGIN_FP",
+          "type": "NUMBER",
+          "description": "Transaction margin for the financial period. Frequently NEGATIVE - do not assume it is a positive margin."
+        },
+        {
+          "name": "GM_AFTER_ALL_PROVISIONS_FP",
+          "type": "NUMBER",
+          "description": "Gross margin after all provisions for the financial period."
+        },
+        {
+          "name": "NETSALES_RETURN_PREV_FP",
+          "type": "NUMBER",
+          "description": "Sales returns for the SAME period of the PRIOR financial year."
+        },
+        {
+          "name": "NETSALES_RETURN_FP",
+          "type": "NUMBER",
+          "description": "Value of sales returns for the financial period."
+        },
+        {
+          "name": "NETSALES_PREV_FP",
+          "type": "NUMBER",
+          "description": "Net sales for the SAME period of the PRIOR financial year. Verified: FY2026 value equals FY2025 NETSALES_FP. Use for year-on-year comparison without a self-join."
+        },
+        {
+          "name": "GROSSMARGIN_PREV_FP",
+          "type": "NUMBER",
+          "description": "Gross margin for the SAME period of the PRIOR financial year."
+        },
+        {
+          "name": "TRANSMARGIN_PREV_FP",
+          "type": "NUMBER",
+          "description": "Transaction margin for the SAME period of the PRIOR financial year."
+        },
+        {
+          "name": "GM_AFTER_ALL_PROVISIONS_PREV_FP",
+          "type": "NUMBER",
+          "description": "GM after all provisions for the SAME period of the PRIOR financial year."
+        },
+        {
+          "name": "BILLEDQUANTITY",
+          "type": "NUMBER",
+          "description": "Quantity billed in the financial period."
+        },
+        {
+          "name": "BILLEDQUANTITY_PREV_FP",
+          "type": "NUMBER",
+          "description": "Billed quantity for the SAME period of the PRIOR financial year."
+        },
+        {
+          "name": "EMAILID",
+          "type": "TEXT",
+          "description": "Row-level access key. The view joins an employee-access table, emitting one row per entitled user, so metrics multiply unless you always filter EMAILID = '<user email>'."
+        }
+      ],
+      "insight_columns": [
+        "SBU",
+        "MISBUSINESSUNIT",
+        "BUSINESSBRAND",
+        "CATEGORY",
+        "GTM_DESC",
+        "SUBGTM_DESC",
+        "CUSTOMERNAME",
+        "CUSTOMERGROUPNAME",
+        "CUSTOMERSEGMENT",
+        "PRODUCTGROUP",
+        "COUNTRYNAME",
+        "MAIN_CLUSTER",
+        "CUSTOMERENDINDUSTRY",
+        "SALESPERSONNAME",
+        "ORDERTYPE",
+        "NETSALES_FP",
+        "GROSSMARGIN_FP",
+        "TRANSMARGIN_FP",
+        "GM_AFTER_ALL_PROVISIONS_FP",
+        "NETSALES_PREV_FP",
+        "BILLEDQUANTITY"
+      ]
+    },
+    {
+      "table": "HEXA_DEV.VW_GENAI_VENDORBACKLOG_SUMMARY",
+      "description": null,
+      "columns": [
+        {
+          "name": "FINANCIALYEAR",
+          "type": "TEXT",
+          "description": "Financial year (Apr-Mar) stored as the END year: 2026 = Apr 2025 to Mar 2026. Verified against FY_MONTHNO/CALENDERYEAR."
+        },
+        {
+          "name": "FINANCIALQUARTER",
+          "type": "TEXT",
+          "description": "Financial quarter: Q1 = Apr-Jun, Q2 = Jul-Sep, Q3 = Oct-Dec, Q4 = Jan-Mar. NOT a calendar quarter."
+        },
+        {
+          "name": "HALFYEARLY",
+          "type": "TEXT",
+          "description": "Financial half-year: H1 = Apr-Sep, H2 = Oct-Mar."
+        },
+        {
+          "name": "CALENDARMTH",
+          "type": "TEXT",
+          "description": "Full calendar month name, e.g. 'January', 'April'. Spelled CALENDAR here, unlike CALENDERYEAR."
+        },
+        {
+          "name": "CALENDERYEAR",
+          "type": "NUMBER",
+          "description": "Calendar year (Jan-Dec) of the record. Note the misspelling CALENDER. Differs from FINANCIALYEAR, which is the Apr-Mar fiscal year."
+        },
+        {
+          "name": "FY_MONTHNO",
+          "type": "NUMBER",
+          "description": "Month number within the financial year: 1 = April through 12 = March. A complete financial year has MAX(FY_MONTHNO) = 12."
+        },
+        {
+          "name": "QUARTER_RANK",
+          "type": "NUMBER",
+          "description": "REVERSE month position within the financial quarter: 1 = last month of the quarter, 3 = first. NOT a quarter number."
+        },
+        {
+          "name": "HALFYEAR_RANK",
+          "type": "NUMBER",
+          "description": "REVERSE month position within the financial half-year: 1 = last month (Sep for H1, Mar for H2), 6 = first."
+        },
+        {
+          "name": "MONTH_YEAR",
+          "type": "TEXT",
+          "description": "Month-year label formatted 'Mon,YY', e.g. 'Apr,24'."
+        },
+        {
+          "name": "YEAR_RANK",
+          "type": "NUMBER",
+          "description": "REVERSE month position within the financial year: 1 = March (closing month), 12 = April. Filter YEAR_RANK = 1 for year-end closing balances."
+        },
+        {
+          "name": "DUEDAYS",
+          "type": "NUMBER",
+          "description": "Days the open purchase order has been outstanding; drives the 'AGE n' buckets."
+        },
+        {
+          "name": "SBU",
+          "type": "TEXT",
+          "description": "Strategic Business Unit - top-level business segmentation."
+        },
+        {
+          "name": "MISBUSINESSUNIT",
+          "type": "TEXT",
+          "description": "MIS Business Unit used for internal management reporting. Abbreviated 'BU' in questions."
+        },
+        {
+          "name": "REGION_CLUSTER",
+          "type": "TEXT",
+          "description": "Sales region cluster (~13 values). Use for 'region' or 'cluster' questions."
+        },
+        {
+          "name": "COUNTRYNAME",
+          "type": "TEXT",
+          "description": "Country of the transaction (~106 values). Use this for 'by country' questions."
+        },
+        {
+          "name": "BUSINESSBRAND",
+          "type": "TEXT",
+          "description": "Vendor/brand the product is sold under."
+        },
+        {
+          "name": "COMPANYNAME",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "PROFITCENTERDESC",
+          "type": "TEXT",
+          "description": "Descriptive profit-centre dimension. NOT a profit metric - never aggregate it as money."
+        },
+        {
+          "name": "CUSTOMERGROUPNAME",
+          "type": "TEXT",
+          "description": "Parent/group name of the customer, above CUSTOMERNAME."
+        },
+        {
+          "name": "CUSTOMERNAME",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "CATEGORY",
+          "type": "TEXT",
+          "description": "Product category. Real values for common terms: security products = 'Sec SW', infrastructure software = 'Infra SW', services = 'Services'. 'Cloud' is NOT a CATEGORY value - cloud products are PRODUCTGROUP values. Endpoint devices have no single CATEGORY value - use MATERIALTYPE = 'Hardware'."
+        },
+        {
+          "name": "GEOGRAPHY",
+          "type": "TEXT",
+          "description": "Broadest geography level (~5 values, e.g. 'AFRICA'). Hierarchy: GEOGRAPHY > MAIN_CLUSTER > REGION_CLUSTER > COUNTRYNAME."
+        },
+        {
+          "name": "PRODUCTGROUP",
+          "type": "TEXT",
+          "description": "Product group (vendor / product line). Cloud products and subscriptions are these groups: 'AWS', 'AWS SERVICES', 'AWS MARKETPLACE', 'MS-AZURE', 'AZURE MARKETPLACE', 'AZURE RESERVATION', 'MICROSOFT CSP', 'GOOGLE CLOUD', 'GOOGLE CLOUD PLATFORM', 'ALIBABA CLOUD', 'HUAWEI CLOUD' and other groups containing 'CLOUD'."
+        },
+        {
+          "name": "PRODUCT",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "MAIN_CLUSTER",
+          "type": "TEXT",
+          "description": "Second geography level (~10 values, e.g. 'EAST AFRICA', 'EGYPT & NORTH AFRICA')."
+        },
+        {
+          "name": "OPENPOVALUE",
+          "type": "NUMBER",
+          "description": "Value of open purchase orders (vendor-side backlog)."
+        },
+        {
+          "name": "AGE 30",
+          "type": "NUMBER",
+          "description": "Ageing bucket of OPENPOVALUE by DUEDAYS. NOTE the space in the column name - always double-quote it. Verified: the 'AGE n' buckets plus \">AGE 180\" sum to OPENPOVALUE. Equivalent column in the partner view is AGE30 with NO space."
+        },
+        {
+          "name": "AGE 60",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "AGE 90",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "AGE 120",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "AGE 150",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "AGE 180",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": ">AGE 180",
+          "type": "NUMBER",
+          "description": "Oldest ageing bucket of OPENPOVALUE (over 180 days). Contains both '>' and a space, so it must be double-quoted in SQL."
+        },
+        {
+          "name": "EMAILID",
+          "type": "TEXT",
+          "description": "Row-level access key. The view joins an employee-access table, emitting one row per entitled user, so metrics multiply unless you always filter EMAILID = '<user email>'."
+        }
+      ],
+      "insight_columns": [
+        "SBU",
+        "MISBUSINESSUNIT",
+        "BUSINESSBRAND",
+        "COMPANYNAME",
+        "GTM_DESC",
+        "SUBGTM_DESC",
+        "CATEGORY",
+        "CUSTOMERNAME",
+        "CUSTOMERGROUPNAME",
+        "PRODUCTGROUP",
+        "COUNTRYNAME",
+        "MAIN_CLUSTER",
+        "OPENPOVALUE",
+        "DUEDAYS"
+      ]
+    }
+  ]
+}

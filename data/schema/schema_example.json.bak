@@ -1,0 +1,2221 @@
+{
+  "tables": [
+    {
+      "table": "HEXA_DEV.VW_GENAI_DIO_TABLE",
+      "description": null,
+      "columns": [
+        {
+          "name": "FINANCIALYEAR",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "FINANCIALQUARTER",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "CALENDARMTH",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "FY_MONTHNO",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "QUARTER_RANK",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "HALFYEAR_RANK",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "MONTH_YEAR",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "YEAR_RANK",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "NOOFDAYS",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "SBU",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "MISBUSINESSUNIT",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "REGION_CLUSTER",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "COUNTRYNAME",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "BUSINESSBRAND",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "COMPANYNAME",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "GTM_DESC",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "SUBGTM_DESC",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "MATERIALTYPE",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "STOCKTYPE",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "CUSTOMERNAME",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "CATEGORY",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "GEOGRAPHY",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "PRODUCTGROUP",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "PRODUCT",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "MAIN_CLUSTER",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "INVENTORYVALUE",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "NETSALES_FP",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "EMAILID",
+          "type": "TEXT",
+          "description": null
+        }
+      ],
+      "insight_columns": [
+        "SBU",
+        "MISBUSINESSUNIT",
+        "REGION_CLUSTER",
+        "COUNTRYNAME",
+        "BUSINESSBRAND",
+        "COMPANYNAME",
+        "GTM_DESC",
+        "SUBGTM_DESC",
+        "MATERIALTYPE",
+        "CUSTOMERNAME",
+        "CATEGORY",
+        "PRODUCTGROUP",
+        "MAIN_CLUSTER",
+        "INVENTORYVALUE",
+        "NETSALES_FP"
+      ]
+    },
+    {
+      "table": "HEXA_DEV.VW_GENAI_GROSSMARGIN_SUMMARY",
+      "description": null,
+      "columns": [
+        {
+          "name": "FINANCIALYEAR",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "SBU",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "MONTH_YEAR",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "FINANCIALQUARTER",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "HALFYEARLY",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "CALENDARMTH",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "FY_MONTHNO",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "PRODUCTGROUP",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "BUSINESSBRAND",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "GTM_DESC",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "SUBGTM_DESC",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "GEOGRAPHY",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "MAIN_CLUSTER",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "CUSTOMERCODE",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "CUSTOMERNAME",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "CUSTOMERGROUPNAME",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "CUSTOMERSEGMENT",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "CATEGORY",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "BUSINESSLINE",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "PAYTERMTYPE",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "COMPANYNAME",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "CITY",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "MISBUSINESSUNIT",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "PRODUCT",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "PROFITCENTERCODE",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "PROFITCENTERDESC",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "COUNTRYCODE",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "COUNTRYNAME",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "POSTINGDATE",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "ASSIGNMENTNUMBER",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "DOCUMENTNUMBER",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "DCINDICATOR",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "GROSSMARGIN_GROUP",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "DOCUMENTCURRENCY",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "LOCALCURRENCY",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "GLACCOUNT",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "ITEMTEXT",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "ENTRYDATE",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "ENTRYTIME",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "USERNAME",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "LONGTEXT",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "SEARCHTERM",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "REGION_CLUSTER",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "AMOUNTINDC",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "AMOUNTINLC",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "ACTUAL_SALES",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "TM",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "GROSSMARGIN",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "GM_AFTER_ALL_PROVISIONS",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "SALES_VALUE",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "NEWORC",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "PROVISION_COGS",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "BACKENDS_INCOME",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "BACKEND_PASS_THROUGH",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "BACKEND_SUPPORT_SUBSIDY",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "BACKEND_SUPPORT_RP",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "VENDOR_SUPPORT",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "TRANSFER_MARGIN",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "WHT_CHARGES",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "VAT_OTHER_CHARGES",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "PRICE_REBATES",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "PRICE_REBATES_PASS_THROUGH",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "RETAIL_REBATES",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "PRICE_PROTECTION_DIFFERENCE",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "ADVT_EXPENSES",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "FREIGHT_EXPENSES",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "INVENTORY_WRITEOFF",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "FOREX_PG",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "KOPA_SERVICE",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "LC_CHARGES",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "FACTORING_CHARGES",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "TRAVEL_CHARGES_PG",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "OTHERS",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "SALES_PROMOTION",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "NET_STOCK_PROVISION",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "OPENING_PROVISIONS",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "CLOSING_PROVISIONS",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "ACTUAL_GM_AFTER_STOCK_PROVISIONING",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "NET_AR",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "ALLOWANCE_FOR_VR",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "ALLOWANCE_FOR_BAD_DEBTS",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "EMAILID",
+          "type": "TEXT",
+          "description": null
+        }
+      ],
+      "insight_columns": [
+        "SBU",
+        "MISBUSINESSUNIT",
+        "BUSINESSBRAND",
+        "GTM_DESC",
+        "SUBGTM_DESC",
+        "CATEGORY",
+        "CUSTOMERNAME",
+        "CUSTOMERGROUPNAME",
+        "CUSTOMERSEGMENT",
+        "PRODUCTGROUP",
+        "BUSINESSLINE",
+        "MAIN_CLUSTER",
+        "REGION_CLUSTER",
+        "COUNTRYNAME",
+        "ACTUAL_SALES",
+        "GROSSMARGIN",
+        "TM",
+        "GM_AFTER_ALL_PROVISIONS",
+        "BACKENDS_INCOME",
+        "PRICE_REBATES",
+        "FREIGHT_EXPENSES"
+      ]
+    },
+    {
+      "table": "HEXA_DEV.VW_GENAI_INVENTORY_SUMMARY",
+      "description": null,
+      "columns": [
+        {
+          "name": "FINANCIALYEAR",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "FINANCIALQUARTER",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "HALFYEARLY",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "CALENDARMTH",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "FY_MONTHNO",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "QUARTER_RANK",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "HALFYEAR_RANK",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "MONTH_YEAR",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "YEAR_RANK",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "SBU",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "MISBUSINESSUNIT",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "REGION_CLUSTER",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "COUNTRYNAME",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "BUSINESSBRAND",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "MATERIALTYPE",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "STOCKTYPE",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "PROFITCENTERDESC",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "CUSTOMERGROUPNAME",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "CUSTOMERNAME",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "CATEGORY",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "GEOGRAPHY",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "PRODUCTGROUP",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "PRODUCT",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "MAIN_CLUSTER",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "NETSALES_FP",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "INVENTORYVALUE",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "INVENTORYQUANTITY",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_INVENTORYVALUE",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "MONTH_PROJECTION0TO30",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "MONTH_PROJECTION31TO60",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "MONTH_PROJECTION61TO90",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "MONTH_PROJECTION91TO120",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "MONTH_PROJECTION121TO180",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "MONTH_PROJECTION181TO270",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "MONTH_PROJECTION271TO360",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "Month_Projection>360",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "PROJECTION0TO30",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "PROJECTION31TO60",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "PROJECTION61TO90",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "PROJECTION91TO120",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "PROJECTION121TO180",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "PROJECTION181TO270",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "PROJECTION271TO360",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "Projection>360",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "MONTH_PROVISION0TO90",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "MONTH_PROVISION91TO120",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "MONTH_PROVISION121TO180",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "MONTH_PROVISION181TO270",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "MONTH_PROVISION271TO360",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "Month_Provision>360",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "PROVISION0TO90",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "PROVISION91TO120",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "PROVISION121TO180",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "PROVISION181TO270",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "PROVISION271TO360",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "Provision>360",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_AGE30",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_AGE60",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_AGE90",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_AGE120",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_AGE180",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_AGE270",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_AGE360",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": ">E_Age360",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_MONTH_PROJECTION0TO30",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_MONTH_PROJECTION31TO60",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_MONTH_PROJECTION61TO90",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_MONTH_PROJECTION91TO120",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_MONTH_PROJECTION121TO180",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_MONTH_PROJECTION181TO270",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_MONTH_PROJECTION271TO360",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_Month_Projection>360",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_PROJECTION0TO30",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_PROJECTION31TO60",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_PROJECTION61TO90",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_PROJECTION91TO120",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_PROJECTION121TO180",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_PROJECTION181TO270",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_PROJECTION271TO360",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_Projection>360",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_MONTH_PROVISION0TO90",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_MONTH_PROVISION91TO120",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_MONTH_PROVISION121TO180",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_MONTH_PROVISION181TO270",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_MONTH_PROVISION271TO360",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_Month_Provision>360",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_PROVISION0TO90",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_PROVISION91TO120",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_PROVISION121TO180",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_PROVISION181TO270",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_PROVISION271TO360",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "E_Provision>360",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "EMAILID",
+          "type": "TEXT",
+          "description": null
+        }
+      ],
+      "insight_columns": [
+        "SBU",
+        "MISBUSINESSUNIT",
+        "BUSINESSBRAND",
+        "CATEGORY",
+        "CUSTOMERNAME",
+        "CUSTOMERGROUPNAME",
+        "PRODUCTGROUP",
+        "MATERIALTYPE",
+        "STOCKTYPE",
+        "MAIN_CLUSTER",
+        "COUNTRYNAME",
+        "INVENTORYVALUE",
+        "INVENTORYQUANTITY",
+        "NETSALES_FP",
+        "E_INVENTORYVALUE"
+      ]
+    },
+    {
+      "table": "HEXA_DEV.VW_GENAI_NWC_SUMMARY",
+      "description": "NWC summary view with financial period, segmentation, and working-capital metrics.",
+      "columns": [
+        {
+          "name": "FINANCIALYEAR",
+          "type": "NUMBER(38,0)",
+          "description": "The fiscal year used for the company's financial reporting.(Year start with Apr and End with March)"
+        },
+        {
+          "name": "HALFYEARLY",
+          "type": "VARCHAR(16777216)",
+          "description": "The half-year period identifier (e.g., H1, H2)."
+        },
+        {
+          "name": "FY_MONTHNO",
+          "type": "NUMBER(38,0)",
+          "description": "The sequential month number within the financial year."
+        },
+        {
+          "name": "SBU",
+          "type": "VARCHAR(16777216)",
+          "description": "Strategic Business Unit; a semi-autonomous unit within the company focused on a specific product/market."
+        },
+        {
+          "name": "COUNTRYNAME",
+          "type": "VARCHAR(16777216)",
+          "description": "The name of the country where the transaction occurred."
+        },
+        {
+          "name": "MAIN_CLUSTER",
+          "type": "VARCHAR(16777216)",
+          "description": "A high-level grouping for regions ."
+        },
+        {
+          "name": "BUSINESSBRAND",
+          "type": "VARCHAR(16777216)",
+          "description": "The specific brand under which the product or service was sold."
+        },
+        {
+          "name": "CATEGORY",
+          "type": "VARCHAR(16777216)",
+          "description": null
+        },
+        {
+          "name": "REGION",
+          "type": "VARCHAR(16777216)",
+          "description": null
+        },
+        {
+          "name": "GTM",
+          "type": "VARCHAR(16777216)",
+          "description": null
+        },
+        {
+          "name": "GTM_DESC",
+          "type": "VARCHAR(16777216)",
+          "description": "Go-To-Market description; the strategy or channel used to reach customers."
+        },
+        {
+          "name": "NOOFDAYS",
+          "type": "NUMBER(38,0)",
+          "description": null
+        },
+        {
+          "name": "YEAR_RANK",
+          "type": "NUMBER(38,0)",
+          "description": "A ranking of themonth record within the entire financial year."
+        },
+        {
+          "name": "FINANCIALQUARTER",
+          "type": "VARCHAR(16777216)",
+          "description": "A ranking of the Quarter record within the entire financial year."
+        },
+        {
+          "name": "CALENDARMTH",
+          "type": "VARCHAR(16777216)",
+          "description": "A specific cluster grouping within a larger region."
+        },
+        {
+          "name": "MISBUSINESSUNIT",
+          "type": "VARCHAR(16777216)",
+          "description": "Management Information System Business Unit; used for internal reporting and segmentation."
+        },
+        {
+          "name": "QUARTER_RANK",
+          "type": "NUMBER(38,0)",
+          "description": null
+        },
+        {
+          "name": "BUSINESSLINE",
+          "type": "VARCHAR(16777216)",
+          "description": null
+        },
+        {
+          "name": "SUBGTM",
+          "type": "VARCHAR(16777216)",
+          "description": null
+        },
+        {
+          "name": "SUBGTM_DESC",
+          "type": "VARCHAR(16777216)",
+          "description": null
+        },
+        {
+          "name": "GEOGRAPHY",
+          "type": "VARCHAR(16777216)",
+          "description": null
+        },
+        {
+          "name": "REGION_CLUSTER",
+          "type": "VARCHAR(16777216)",
+          "description": "A specific cluster grouping within a larger region."
+        },
+        {
+          "name": "PRODUCT",
+          "type": "VARCHAR(16777216)",
+          "description": null
+        },
+        {
+          "name": "DATA_REGION",
+          "type": "VARCHAR(16777216)",
+          "description": null
+        },
+        {
+          "name": "NETSALES_FP",
+          "type": "NUMBER(27,2)",
+          "description": null
+        },
+        {
+          "name": "INVENTORYVALUE",
+          "type": "NUMBER(38,2)",
+          "description": null
+        },
+        {
+          "name": "BUDGET",
+          "type": "FLOAT",
+          "description": "Budget value for the current period (likely \"forecast period\" or \"current fiscal period\")."
+        },
+        {
+          "name": "PRODUCTGROUP",
+          "type": "VARCHAR(16777216)",
+          "description": null
+        },
+        {
+          "name": "COUNTRYCODE",
+          "type": "VARCHAR(16777216)",
+          "description": null
+        },
+        {
+          "name": "COMPANYCODE",
+          "type": "VARCHAR(16777216)",
+          "description": null
+        },
+        {
+          "name": "COMPANYNAME",
+          "type": "VARCHAR(16777216)",
+          "description": null
+        },
+        {
+          "name": "CUSTOMERCODE",
+          "type": "VARCHAR(16777216)",
+          "description": null
+        },
+        {
+          "name": "CUSTOMERNAME",
+          "type": "VARCHAR(16777216)",
+          "description": null
+        },
+        {
+          "name": "CUSTOMERAR",
+          "type": "NUMBER(38,2)",
+          "description": null
+        },
+        {
+          "name": "VENDORAP",
+          "type": "NUMBER(38,2)",
+          "description": null
+        },
+        {
+          "name": "NETSALESAFTERVAT",
+          "type": "NUMBER(38,2)",
+          "description": null
+        },
+        {
+          "name": "VENDORAR",
+          "type": "NUMBER(38,2)",
+          "description": null
+        },
+        {
+          "name": "EMAILID",
+          "type": "VARCHAR(8192)",
+          "description": "The email address of the salesperson or relevant contact."
+        }
+      ],
+      "insight_columns": [
+        "SBU",
+        "MISBUSINESSUNIT",
+        "BUSINESSBRAND",
+        "CATEGORY",
+        "GTM_DESC",
+        "SUBGTM_DESC",
+        "COUNTRYNAME",
+        "CUSTOMERNAME",
+        "MAIN_CLUSTER",
+        "BUSINESSLINE",
+        "PRODUCTGROUP",
+        "NETSALES_FP",
+        "BUDGET",
+        "INVENTORYVALUE",
+        "CUSTOMERAR",
+        "VENDORAP",
+        "NETSALESAFTERVAT",
+        "VENDORAR"
+      ]
+    },
+    {
+      "table": "HEXA_DEV.VW_GENAI_PARTNERBACKLOG_SUMMARY",
+      "description": null,
+      "columns": [
+        {
+          "name": "FINANCIALYEAR",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "FINANCIALQUARTER",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "HALFYEARLY",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "CALENDARMTH",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "FY_MONTHNO",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "QUARTER_RANK",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "HALFYEAR_RANK",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "MONTH_YEAR",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "YEAR_RANK",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "DUEDAYS",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "SBU",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "MISBUSINESSUNIT",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "REGION_CLUSTER",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "COUNTRYNAME",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "BUSINESSBRAND",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "COMPANYNAME",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "GTM_DESC",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "SUBGTM_DESC",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "PROFITCENTERDESC",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "CUSTOMERGROUPNAME",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "CUSTOMERNAME",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "CATEGORY",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "GEOGRAPHY",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "PRODUCTGROUP",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "PRODUCT",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "MAIN_CLUSTER",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "OPENSOVALUE",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "AGE30",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "AGE60",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "AGE90",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "AGE120",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "AGE150",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "AGE180",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": ">AGE180",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "EMAILID",
+          "type": "TEXT",
+          "description": null
+        }
+      ],
+      "insight_columns": [
+        "SBU",
+        "MISBUSINESSUNIT",
+        "BUSINESSBRAND",
+        "COMPANYNAME",
+        "GTM_DESC",
+        "SUBGTM_DESC",
+        "CATEGORY",
+        "CUSTOMERNAME",
+        "CUSTOMERGROUPNAME",
+        "PRODUCTGROUP",
+        "COUNTRYNAME",
+        "MAIN_CLUSTER",
+        "OPENSOVALUE",
+        "DUEDAYS"
+      ]
+    },
+    {
+      "table": "HEXA_DEV.VW_GENAI_RECEIVABLES_SUMMARY",
+      "description": null,
+      "columns": [
+        {
+          "name": "FINANCIALYEAR",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "REGION_CLUSTER",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "COUNTRYNAME",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "CUSTOMERCODE",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "CUSTOMERNAME",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "CUSTOMERSEGMENT",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "BUSINESSBRAND",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "GTM_DESC",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "SUBGTM_DESC",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "FINANCIALQUARTER",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "FY_MONTHNO",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "CALENDARMTH",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "MISBUSINESSUNIT",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "BUSINESSLINE",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "CATEGORY",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "SBU",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "GEOGRAPHY",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "PRODUCTGROUP",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "QUARTER_RANK",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "DUETYPE",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "YEAR_RANK",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "HALFYEARLY",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "PRODUCT",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "HALFYEAR_RANK",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "DATA_REGION",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "COUNTRYCODE",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "COMPANYCODE",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "COMPANYNAME",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "MAIN_CLUSTER",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "MONTH_YEAR",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "REGION",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "DUEAMOUNT",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "OVERDUE",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "DUEVALUE43",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "DUEVALUE7",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "DUEVALUE14",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "DUEVALUE42",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "NOTDUE",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "EMAILID",
+          "type": "TEXT",
+          "description": null
+        }
+      ],
+      "insight_columns": [
+        "SBU",
+        "MISBUSINESSUNIT",
+        "BUSINESSBRAND",
+        "GTM_DESC",
+        "SUBGTM_DESC",
+        "CATEGORY",
+        "CUSTOMERNAME",
+        "CUSTOMERSEGMENT",
+        "PRODUCTGROUP",
+        "BUSINESSLINE",
+        "COUNTRYNAME",
+        "MAIN_CLUSTER",
+        "DUEAMOUNT",
+        "OVERDUE",
+        "NOTDUE"
+      ]
+    },
+    {
+      "table": "HEXA_DEV.VW_GENAI_REVENUE_SUMMARY",
+      "description": null,
+      "columns": [
+        {
+          "name": "FINANCIALYEAR",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "FINANCIALQUARTER",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "CALENDARMTH",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "FY_MONTHNO",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "MAIN_CLUSTER",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "SBU",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "REGION",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "COUNTRYNAME",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "COUNTRY_LOCATION",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "MISBUSINESSUNIT",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "BUSINESSBRAND",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "GTM_DESC",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "FREIGHT_CATEGORY",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "GROUPTYPE",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "ORDERTYPE",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "BILLINGTYPE",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "CUSTOMERENDINDUSTRY",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "CUSTOMERENDNAME",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "PAYTERMTYPE",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "MATERIALTYPE",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "MATERIALNO",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "MATERIALDESC",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "CUSTOMERNAME",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "COMPANYNAME",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "PRODUCTGROUP",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "PRODUCT",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "GEOGRAPHY",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "SUBGTM_DESC",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "HALFYEAR_RANK",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "MONTH_YEAR",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "SALESORDERTYPE",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "SALESORDERTYPEDESC",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "DOMICILE_COUNTRYNAME",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "REGION_CLUSTER",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "CUSTOMERGROUPNAME",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "CUSTOMERSEGMENT",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "SALESPERSONNAME",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "CATEGORY",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "QUARTER_RANK",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "HALFYEARLY",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "YEAR_RANK",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "NETSALES_FP",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "GROSSMARGIN_FP",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "TRANSMARGIN_FP",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "GM_AFTER_ALL_PROVISIONS_FP",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "NETSALES_RETURN_PREV_FP",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "NETSALES_RETURN_FP",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "NETSALES_PREV_FP",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "GROSSMARGIN_PREV_FP",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "TRANSMARGIN_PREV_FP",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "GM_AFTER_ALL_PROVISIONS_PREV_FP",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "BILLEDQUANTITY",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "BILLEDQUANTITY_PREV_FP",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "EMAILID",
+          "type": "TEXT",
+          "description": null
+        }
+      ],
+      "insight_columns": [
+        "SBU",
+        "MISBUSINESSUNIT",
+        "BUSINESSBRAND",
+        "CATEGORY",
+        "GTM_DESC",
+        "SUBGTM_DESC",
+        "CUSTOMERNAME",
+        "CUSTOMERGROUPNAME",
+        "CUSTOMERSEGMENT",
+        "PRODUCTGROUP",
+        "COUNTRYNAME",
+        "MAIN_CLUSTER",
+        "CUSTOMERENDINDUSTRY",
+        "SALESPERSONNAME",
+        "ORDERTYPE",
+        "NETSALES_FP",
+        "GROSSMARGIN_FP",
+        "TRANSMARGIN_FP",
+        "GM_AFTER_ALL_PROVISIONS_FP",
+        "NETSALES_PREV_FP",
+        "BILLEDQUANTITY"
+      ]
+    },
+    {
+      "table": "HEXA_DEV.VW_GENAI_VENDORBACKLOG_SUMMARY",
+      "description": null,
+      "columns": [
+        {
+          "name": "FINANCIALYEAR",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "FINANCIALQUARTER",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "HALFYEARLY",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "CALENDARMTH",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "FY_MONTHNO",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "QUARTER_RANK",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "HALFYEAR_RANK",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "MONTH_YEAR",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "YEAR_RANK",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "DUEDAYS",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "SBU",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "MISBUSINESSUNIT",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "REGION_CLUSTER",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "COUNTRYNAME",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "BUSINESSBRAND",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "COMPANYNAME",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "GTM_DESC",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "SUBGTM_DESC",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "PROFITCENTERDESC",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "CUSTOMERGROUPNAME",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "CUSTOMERNAME",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "CATEGORY",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "GEOGRAPHY",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "PRODUCTGROUP",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "PRODUCT",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "MAIN_CLUSTER",
+          "type": "TEXT",
+          "description": null
+        },
+        {
+          "name": "OPENPOVALUE",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "AGE 30",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "AGE 60",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "AGE 90",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "AGE 120",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "AGE 150",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "AGE 180",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": ">AGE 180",
+          "type": "NUMBER",
+          "description": null
+        },
+        {
+          "name": "EMAILID",
+          "type": "TEXT",
+          "description": null
+        }
+      ],
+      "insight_columns": [
+        "SBU",
+        "MISBUSINESSUNIT",
+        "BUSINESSBRAND",
+        "COMPANYNAME",
+        "GTM_DESC",
+        "SUBGTM_DESC",
+        "CATEGORY",
+        "CUSTOMERNAME",
+        "CUSTOMERGROUPNAME",
+        "PRODUCTGROUP",
+        "COUNTRYNAME",
+        "MAIN_CLUSTER",
+        "OPENPOVALUE",
+        "DUEDAYS"
+      ]
+    }
+  ]
+}
