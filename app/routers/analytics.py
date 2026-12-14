@@ -4,6 +4,10 @@ Mounted under API_PREFIX (default /api/chatbot), so routes live at
 /api/chatbot/analytics/... Every route requires a valid chatbot JWT bearer
 token (401 otherwise). Which users may open the usage dashboard is controlled
 by the frontend, not by this API.
+
+Routes that change prices (POST/PUT/DELETE under /analytics/pricing) also
+require the caller's email to be listed in ANALYTICS_ADMIN_EMAILS (403
+otherwise; disabled entirely when the list is empty).
 """
 
 from __future__ import annotations
@@ -12,15 +16,16 @@ import sqlite3
 import threading
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from fastapi.responses import StreamingResponse
 
-from ..analytics import pricing, schemas
+from ..analytics import price_registry, pricing, schemas
 from ..analytics.conversation_queries import ConversationRepository
+from ..analytics.cost_queries import current_price
 from ..analytics.queries import AnalyticsFilters, TopUserSort, clean_filter_value
-from ..analytics.repricing import count_unpriced_steps
+from ..analytics.repricing import count_unpriced_steps, reprice_calls, unpriced_models
 from ..analytics.store import ensure_analytics_schema, get_default_writer
 from ..auth import get_current_user
 from ..config import settings
@@ -79,7 +84,12 @@ def get_filters(
     end_date: Annotated[date | None, Query(description="Inclusive local date. Default: today.")] = None,
     department: Annotated[str | None, Query(description="Exact department, or 'All'.")] = None,
     work_country: Annotated[str | None, Query(description="Exact country, or 'All'.")] = None,
-    model: Annotated[str | None, Query(description="Model name such as 'gemini-2.5-pro', or 'All'.")] = None,
+    model: Annotated[
+        str | None, Query(description="Billed (answering) model such as 'gemini-2.5-pro', or 'All'.")
+    ] = None,
+    provider: Annotated[
+        str | None, Query(description="Provider such as 'google', 'openai', 'aws_bedrock', or 'All'.")
+    ] = None,
 ) -> AnalyticsFilters:
     end = end_date or repo.local_today()
     start = start_date or end - timedelta(days=DEFAULT_RANGE_DAYS - 1)
@@ -93,6 +103,7 @@ def get_filters(
         department=clean_filter_value(department),
         work_country=clean_filter_value(work_country),
         model=clean_filter_value(model),
+        provider=clean_filter_value(provider),
         utc_offset_minutes=repo.utc_offset_minutes,
     )
 
@@ -164,6 +175,12 @@ def cost_model_mix(repo: Repo, filters: Filters) -> schemas.ModelMixResponse:
     return repo.model_mix(filters)
 
 
+@router.get("/cost/model-routing", response_model=schemas.ModelRoutingResponse)
+def cost_model_routing(repo: Repo, filters: Filters) -> schemas.ModelRoutingResponse:
+    """Requested model vs the model that actually answered, with calls and cost per path."""
+    return repo.model_routing(filters)
+
+
 @router.get("/cost/pipeline-steps", response_model=schemas.PipelineStepsResponse)
 def cost_pipeline_steps(repo: Repo, filters: Filters) -> schemas.PipelineStepsResponse:
     return repo.pipeline_steps(filters)
@@ -220,13 +237,159 @@ def conversation_detail(
 
 @router.get("/pricing/status", response_model=schemas.PricingStatusResponse)
 def pricing_status(repo: Repo) -> schemas.PricingStatusResponse:
-    """Where current prices came from, and how many steps still wait for a price."""
+    """Where current prices came from, and which models still wait for a price."""
     writer = get_default_writer()
+    waiting = unpriced_models(repo._conn)
     return schemas.PricingStatusResponse(
         **pricing.price_status(),
+        unpriced_calls=sum(m["calls"] for m in waiting),
+        unpriced_models=[schemas.UnpricedModel(**m) for m in waiting],
         unpriced_steps=count_unpriced_steps(repo._conn),
         telemetry=writer.status() if writer is not None else None,
     )
+
+
+# --------------------------------------------------------------------------- pricing admin
+
+
+def require_pricing_admin(user: Annotated[dict[str, Any], Depends(get_current_user)]) -> str:
+    """Email of a caller allowed to change prices (ANALYTICS_ADMIN_EMAILS)."""
+    email = str(user.get("email") or user.get("sub") or "").strip().lower()
+    admins = settings.analytics_admin_emails
+    if not admins:
+        raise HTTPException(403, "Price changes are disabled: set ANALYTICS_ADMIN_EMAILS to allow them")
+    if email not in admins:
+        raise HTTPException(403, "Only analytics admins can change prices")
+    return email
+
+
+Admin = Annotated[str, Depends(require_pricing_admin)]
+
+
+def _apply_registry_change(db_path: str) -> int:
+    """Reload this worker's price book now and price calls that became priceable.
+
+    Other workers pick the change up within PRICING_RELOAD_SECONDS.
+    """
+    sync = price_registry.default_sync()
+    if sync is not None:
+        sync.sync_once(force=True)
+    else:
+        price_registry.load_price_book(db_path)
+    return reprice_calls(db_path)["calls"]
+
+
+def _version(row: dict[str, Any]) -> schemas.PriceVersion:
+    return schemas.PriceVersion(**{k: row.get(k) for k in schemas.PriceVersion.model_fields if k in row})
+
+
+@router.get("/pricing/models", response_model=schemas.PricingModelsResponse)
+def pricing_models(repo: Repo) -> schemas.PricingModelsResponse:
+    """Every model with a price (current rate, versions, usage) plus models still unpriced."""
+    conn = repo._conn
+    versions = price_registry.list_prices(conn)
+    aliases = price_registry.list_aliases(conn)
+    usage = {
+        r[0]: (r[1], r[2] or 0.0, r[3])
+        for r in conn.execute(
+            "SELECT billed_model, COUNT(*), SUM(cost_usd), MAX(created_at) FROM chatbot_llm_call_analytics GROUP BY billed_model"
+        )
+    }
+    by_model: dict[str, list[dict[str, Any]]] = {}
+    for v in versions:
+        by_model.setdefault(v["model"], []).append(v)
+    if not by_model:  # registry disabled: describe the in-memory book instead
+        by_model = {name: [{"provider": p.provider}] for name, p in pricing.current_prices().items()}
+    rows = []
+    for model, model_versions in sorted(by_model.items()):
+        calls, cost, last = usage.get(model, (0, 0.0, None))
+        rows.append(
+            schemas.PricedModelRow(
+                model=model,
+                provider=model_versions[0].get("provider"),
+                aliases=sorted(a["alias"] for a in aliases if a["model"] == model),
+                current_price=current_price(model),
+                versions=len(model_versions) if versions else 0,
+                calls=calls,
+                cost_usd=round(cost, 10),
+                last_used=last,
+            )
+        )
+    return schemas.PricingModelsResponse(
+        models=rows, unpriced=[schemas.UnpricedModel(**m) for m in unpriced_models(conn)]
+    )
+
+
+@router.get("/pricing/models/{model}/history", response_model=schemas.PriceHistoryResponse)
+def pricing_model_history(
+    model: Annotated[str, Path(min_length=1, max_length=200)], repo: Repo
+) -> schemas.PriceHistoryResponse:
+    """All stored price versions of one model, newest first."""
+    rows = price_registry.list_prices(repo._conn, model=model)
+    return schemas.PriceHistoryResponse(
+        model=pricing.normalize_model_name(model),
+        current_price=current_price(model),
+        versions=[_version(r) for r in rows],
+    )
+
+
+@router.post("/pricing/models", response_model=schemas.PriceCreatedResponse, status_code=201)
+def pricing_add(body: schemas.PriceCreate, admin: Admin, db_path: DbPath) -> schemas.PriceCreatedResponse:
+    """Add a price version. Applies to calls made from ``effective_from`` on; past unpriced calls are filled in."""
+    try:
+        row = price_registry.add_price(
+            db_path,
+            price_registry.PriceInput(**body.model_dump()),
+            source=pricing.SOURCE_MANUAL,
+            created_by=admin,
+        )
+    except price_registry.PriceValidationError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return schemas.PriceCreatedResponse(price=_version(row), repriced_calls=_apply_registry_change(db_path))
+
+
+@router.put("/pricing/aliases/{alias}", response_model=schemas.AliasResponse)
+def pricing_set_alias(
+    alias: Annotated[str, Path(min_length=1, max_length=200)],
+    body: schemas.AliasSet,
+    admin: Admin,
+    db_path: DbPath,
+) -> schemas.AliasResponse:
+    """Bill a model name (e.g. a new routed model id) at another model's price."""
+    try:
+        row = price_registry.set_alias(db_path, alias, body.model, created_by=admin, note=body.note)
+    except price_registry.PriceValidationError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return schemas.AliasResponse(**row, repriced_calls=_apply_registry_change(db_path))
+
+
+@router.delete("/pricing/aliases/{alias}", status_code=204)
+def pricing_delete_alias(
+    alias: Annotated[str, Path(min_length=1, max_length=200)], admin: Admin, db_path: DbPath
+) -> None:
+    if not price_registry.delete_alias(db_path, alias):
+        raise HTTPException(404, "Alias not found")
+    _apply_registry_change(db_path)
+
+
+@router.post("/pricing/reprice", response_model=schemas.RepriceResponse)
+def pricing_reprice(body: schemas.RepriceRequest, admin: Admin, db_path: DbPath) -> schemas.RepriceResponse:
+    """Price unpriced calls now; with ``force``, recompute priced calls in a model/date range too."""
+    if body.force and not (body.model or body.start_date or body.end_date):
+        raise HTTPException(422, "force needs a model or a date range")
+    if body.start_date and body.end_date and body.start_date > body.end_date:
+        raise HTTPException(422, "start_date must be on or before end_date")
+    offset = timedelta(minutes=settings.analytics_utc_offset_minutes)
+    start = (datetime.combine(body.start_date, datetime.min.time(), UTC) - offset).isoformat() if body.start_date else None
+    end = (
+        (datetime.combine(body.end_date + timedelta(days=1), datetime.min.time(), UTC) - offset - timedelta(microseconds=1)).isoformat()
+        if body.end_date
+        else None
+    )
+    sync = price_registry.default_sync()
+    if sync is not None:
+        sync.sync_once(force=True)
+    return schemas.RepriceResponse(**reprice_calls(db_path, model=body.model, start=start, end=end, force=body.force))
 
 
 # --------------------------------------------------------------------------- CSV export

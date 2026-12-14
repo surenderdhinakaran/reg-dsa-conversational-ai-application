@@ -5,8 +5,9 @@ How it fits together:
   graph through ``config["configurable"]["analytics_tracker"]``.
 - graph.py wraps every node with ``track_node``. The wrapper times the node and
   marks it as the "current step" (a context variable) while it runs.
-- llm.py calls ``record_llm_response`` after each Gemini call; the usage is
-  attributed to whichever step is current. Calls made outside a tracked step
+- llm.py calls ``record_llm_response`` after each LLM call (any provider); the
+  usage, the requested model and the model that actually answered are
+  attributed to whichever step is current. Cost follows the answering model. Calls made outside a tracked step
   (or on a thread that did not inherit the context) are ignored.
 - ``finish`` builds the turn and step rows and queues them on the background
   writer.
@@ -29,7 +30,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from .pricing import TokenUsage, calculate_cost
+from .pricing import CostResult, TokenUsage, calculate_cost, model_name_candidates
 
 logger = logging.getLogger(__name__)
 
@@ -59,55 +60,32 @@ def _truncate(text: str | None, limit: int = _ERROR_MESSAGE_LIMIT) -> str | None
 
 
 # --------------------------------------------------------------------------- usage
+# Provider-specific parsing lives in providers.py; these names stay importable here.
 
+from .providers import (  # noqa: E402
+    infer_provider,
+    read_response,
+    usage_from_genai,
+    usage_from_langchain,
+)
 
-def usage_from_genai(usage_metadata: Any) -> TokenUsage:
-    """Read google-genai ``response.usage_metadata``.
-
-    ``prompt_token_count`` includes cached tokens; ``candidates_token_count``
-    excludes thinking tokens, which come separately as ``thoughts_token_count``.
-    """
-    if usage_metadata is None:
-        return TokenUsage()
-    prompt = _as_int(getattr(usage_metadata, "prompt_token_count", 0))
-    cached = min(prompt, _as_int(getattr(usage_metadata, "cached_content_token_count", 0)))
-    return TokenUsage(
-        input_uncached=prompt - cached,
-        input_cached=cached,
-        output_thinking=_as_int(getattr(usage_metadata, "thoughts_token_count", 0)),
-        output_answer=_as_int(getattr(usage_metadata, "candidates_token_count", 0)),
-    )
-
-
-def usage_from_langchain(usage_metadata: Mapping[str, Any] | None) -> TokenUsage:
-    """Read LangChain ``AIMessage.usage_metadata``.
-
-    ``input_tokens`` includes cache reads; ``output_tokens`` includes reasoning.
-    """
-    if not usage_metadata:
-        return TokenUsage()
-    input_total = _as_int(usage_metadata.get("input_tokens"))
-    output_total = _as_int(usage_metadata.get("output_tokens"))
-    in_details = usage_metadata.get("input_token_details") or {}
-    out_details = usage_metadata.get("output_token_details") or {}
-    cached = min(input_total, _as_int(in_details.get("cache_read")))
-    thinking = min(output_total, _as_int(out_details.get("reasoning")))
-    return TokenUsage(
-        input_uncached=input_total - cached,
-        input_cached=cached,
-        output_thinking=thinking,
-        output_answer=output_total - thinking,
-    )
+__all__ = ["usage_from_genai", "usage_from_langchain", "usage_from_response"]
 
 
 def usage_from_response(response: Any) -> TokenUsage:
-    """Token usage from either a google-genai response or a LangChain message."""
-    meta = getattr(response, "usage_metadata", None)
-    if meta is None:
-        return TokenUsage()
-    if isinstance(meta, Mapping):
-        return usage_from_langchain(meta)
-    return usage_from_genai(meta)
+    """Token usage from any supported provider response."""
+    return read_response(response).usage
+
+
+def model_was_rerouted(requested: str | None, served: str | None) -> bool:
+    """True when the provider answered with a different model than requested.
+
+    Dated builds of the same model ('gpt-4o' -> 'gpt-4o-2024-08-06',
+    'gemini-2.5-flash' -> 'gemini-2.5-flash-001') are not a reroute.
+    """
+    if not requested or not served:
+        return False
+    return model_name_candidates(requested)[-1] != model_name_candidates(served)[-1]
 
 
 # --------------------------------------------------------------------------- steps
@@ -115,13 +93,61 @@ def usage_from_response(response: Any) -> TokenUsage:
 
 @dataclass
 class LLMCall:
-    model: str
+    """One LLM request. Cost follows ``billed_model``: the model that answered."""
+
+    requested_model: str
     usage: TokenUsage
-    cost_usd: float
-    priced: bool
+    cost: CostResult
+    response_model: str | None = None
+    provider: str | None = None
     latency_seconds: float | None = None
     status: str = "success"
     error: str | None = None
+    call_id: str = field(default_factory=lambda: uuid.uuid4().hex)
+    created_at: str = field(default_factory=lambda: _now_iso())
+
+    @property
+    def billed_model(self) -> str:
+        return self.response_model or self.requested_model
+
+    # Backward-compatible names.
+    @property
+    def model(self) -> str:
+        return self.billed_model
+
+    @property
+    def cost_usd(self) -> float:
+        return self.cost.cost_usd
+
+    @property
+    def priced(self) -> bool:
+        return self.cost.priced
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "call_id": self.call_id,
+            "model": self.billed_model,
+            "requested_model": self.requested_model or None,
+            "response_model": self.response_model,
+            "provider": self.provider,
+            "rerouted": model_was_rerouted(self.requested_model, self.response_model),
+            "input_tokens_uncached": self.usage.input_uncached,
+            "input_tokens_cached": self.usage.input_cached,
+            "input_tokens_cache_write": self.usage.input_cache_write,
+            "output_tokens_thinking": self.usage.output_thinking,
+            "output_tokens_answer": self.usage.output_answer,
+            "cost_usd": self.cost.cost_usd,
+            "input_cost_usd": self.cost.input_cost_usd,
+            "cached_input_cost_usd": self.cost.cached_input_cost_usd,
+            "cache_write_cost_usd": self.cost.cache_write_cost_usd,
+            "output_cost_usd": self.cost.output_cost_usd,
+            "priced": self.cost.priced,
+            "price": self.cost.price_snapshot(),
+            "latency_seconds": None if self.latency_seconds is None else round(self.latency_seconds, 4),
+            "status": self.status,
+            "created_at": self.created_at,
+            **({"error": _truncate(self.error, 500)} if self.error else {}),
+        }
 
 
 @dataclass
@@ -148,6 +174,7 @@ class StepRecord:
         return TokenUsage(
             input_uncached=sum(c.usage.input_uncached for c in calls),
             input_cached=sum(c.usage.input_cached for c in calls),
+            input_cache_write=sum(c.usage.input_cache_write for c in calls),
             output_thinking=sum(c.usage.output_thinking for c in calls),
             output_answer=sum(c.usage.output_answer for c in calls),
         )
@@ -158,7 +185,7 @@ class StepRecord:
 
     def model_name(self) -> str | None:
         with self.lock:
-            models = list(dict.fromkeys(c.model for c in self.llm_calls if c.model))
+            models = list(dict.fromkeys(c.billed_model for c in self.llm_calls if c.billed_model))
         return ",".join(models) or None
 
     def to_row(self, turn_id: str) -> dict[str, Any]:
@@ -167,21 +194,7 @@ class StepRecord:
             calls = list(self.llm_calls)
         detail = dict(self.detail)
         if calls:
-            detail["llm_calls"] = [
-                {
-                    "model": c.model,
-                    "input_tokens_uncached": c.usage.input_uncached,
-                    "input_tokens_cached": c.usage.input_cached,
-                    "output_tokens_thinking": c.usage.output_thinking,
-                    "output_tokens_answer": c.usage.output_answer,
-                    "cost_usd": c.cost_usd,
-                    "priced": c.priced,
-                    "latency_seconds": None if c.latency_seconds is None else round(c.latency_seconds, 4),
-                    "status": c.status,
-                    **({"error": _truncate(c.error, 500)} if c.error else {}),
-                }
-                for c in calls
-            ]
+            detail["llm_calls"] = [c.to_dict() for c in calls]
             detail["priced"] = all(c.priced for c in calls)
         return {
             "step_id": self.step_id,
@@ -206,27 +219,58 @@ class StepRecord:
 _current_step: ContextVar[StepRecord | None] = ContextVar("analytics_current_step", default=None)
 
 
-def record_llm_usage(model: str | None, usage: TokenUsage, latency_seconds: float | None = None) -> None:
-    """Attribute one LLM call to the step currently running. No-op outside a step."""
+def _resolve_provider(provider: str | None, requested: str | None, served: str | None) -> str:
+    if provider:
+        return provider.strip().lower()
+    for name in (served, requested):
+        guess = infer_provider(name)
+        if guess != "unknown":
+            return guess
+    return "unknown"
+
+
+def record_llm_usage(
+    model: str | None,
+    usage: TokenUsage,
+    latency_seconds: float | None = None,
+    *,
+    response_model: str | None = None,
+    provider: str | None = None,
+) -> None:
+    """Attribute one LLM call to the step currently running. No-op outside a step.
+
+    ``model`` is the model requested; ``response_model`` the one the provider
+    says answered. Cost is computed on the answering model.
+    """
     try:
         step = _current_step.get()
         if step is None:
             return
-        cost = calculate_cost(model, usage)
-        step.add_call(
-            LLMCall(
-                model=model or "",
-                usage=usage,
-                cost_usd=cost.cost_usd,
-                priced=cost.priced,
-                latency_seconds=latency_seconds,
-            )
+        served = (response_model or "").strip() or None
+        billed = served or model
+        call = LLMCall(
+            requested_model=model or "",
+            response_model=served,
+            provider=_resolve_provider(provider, model, served),
+            usage=usage,
+            cost=CostResult(cost_usd=0.0, priced=False, price_key=None),
+            latency_seconds=latency_seconds,
         )
+        call.cost = calculate_cost(billed, usage, call.created_at)
+        if served and model_was_rerouted(model, served):
+            logger.info("Analytics: model %s was served by %s; cost follows %s", model, served, served)
+        step.add_call(call)
     except Exception:
         logger.debug("Analytics: record_llm_usage failed", exc_info=True)
 
 
-def record_llm_failure(model: str | None, error: BaseException | str, latency_seconds: float | None = None) -> None:
+def record_llm_failure(
+    model: str | None,
+    error: BaseException | str,
+    latency_seconds: float | None = None,
+    *,
+    provider: str | None = None,
+) -> None:
     """Record an LLM call that raised. It has no tokens and no cost."""
     try:
         step = _current_step.get()
@@ -235,10 +279,10 @@ def record_llm_failure(model: str | None, error: BaseException | str, latency_se
         message = error if isinstance(error, str) else f"{type(error).__name__}: {error}"
         step.add_call(
             LLMCall(
-                model=model or "",
+                requested_model=model or "",
+                provider=_resolve_provider(provider, model, None),
                 usage=TokenUsage(),
-                cost_usd=0.0,
-                priced=True,
+                cost=CostResult(cost_usd=0.0, priced=True, price_key=None),
                 latency_seconds=latency_seconds,
                 status="error",
                 error=message,
@@ -248,18 +292,28 @@ def record_llm_failure(model: str | None, error: BaseException | str, latency_se
         logger.debug("Analytics: record_llm_failure failed", exc_info=True)
 
 
-def record_llm_response(model: str | None, response: Any, latency_seconds: float | None = None) -> None:
-    """Record usage from a Gemini/LangChain response object. Never raises."""
+def record_llm_response(
+    model: str | None,
+    response: Any,
+    latency_seconds: float | None = None,
+    *,
+    provider: str | None = None,
+) -> None:
+    """Record usage and the answering model from any provider's response. Never raises."""
     try:
         if _current_step.get() is None:
             return
-        record_llm_usage(model, usage_from_response(response), latency_seconds)
+        info = read_response(response)
+        record_llm_usage(model, info.usage, latency_seconds, response_model=info.response_model, provider=provider)
     except Exception:
         logger.debug("Analytics: record_llm_response failed", exc_info=True)
 
 
-def build_usage_callback(model: str) -> Any:
-    """LangChain callback that records usage for ChatGoogleGenerativeAI calls."""
+def build_usage_callback(model: str, provider: str | None = None) -> Any:
+    """LangChain callback that records usage for any LangChain chat model.
+
+    The answering model is read from each message's ``response_metadata``.
+    """
     from langchain_core.callbacks import BaseCallbackHandler
 
     class _UsageCallback(BaseCallbackHandler):
@@ -279,13 +333,15 @@ def build_usage_callback(model: str) -> Any:
                     for generation in generations:
                         message = getattr(generation, "message", None)
                         if message is not None:
-                            record_llm_response(model, message, latency)
+                            record_llm_response(model, message, latency, provider=provider)
             except Exception:
                 logger.debug("Analytics: usage callback failed", exc_info=True)
 
         def on_llm_error(self, error: BaseException, *, run_id: Any, **kwargs: Any) -> None:
             started = self._started.pop(run_id, None)
-            record_llm_failure(model, error, None if started is None else time.perf_counter() - started)
+            record_llm_failure(
+                model, error, None if started is None else time.perf_counter() - started, provider=provider
+            )
 
     return _UsageCallback()
 
@@ -480,7 +536,8 @@ class TurnTelemetryTracker:
         steps = self.steps
         step_rows = [step.to_row(self.turn_id) for step in steps]
         totals = [step.totals() for step in steps]
-        uncached = sum(t.input_uncached for t in totals)
+        # Cache-write tokens are input that was not served from cache.
+        uncached = sum(t.input_uncached + t.input_cache_write for t in totals)
         cached = sum(t.input_cached for t in totals)
         thinking = sum(t.output_thinking for t in totals)
         answer = sum(t.output_answer for t in totals)

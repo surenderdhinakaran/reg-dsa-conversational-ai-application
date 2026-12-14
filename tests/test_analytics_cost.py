@@ -354,13 +354,17 @@ def test_model_mix_insight(repo):
     assert repo.model_mix(_filters()).insight == (
         "gemini-2.5-pro accounts for 96% of LLM cost from 22% of calls. "
         "gemini-2.5-flash handles 67% of calls for 4% of cost. "
-        "No list price for gemini-3-flash-preview, so its cost shows as $0."
+        "No price yet for gemini-3-flash-preview, so its cost shows as $0 until a price is added "
+        "(calls are repriced automatically)."
     )
     assert repo.model_mix(_filters(start_date=date(2025, 1, 1), end_date=date(2025, 1, 2))).insight == (
         "No LLM calls in this period."
     )
     assert repo.model_mix(_filters(model=UNPRICED)).insight == (
-        "1 LLM calls with no recorded cost. No list price for gemini-3-flash-preview, so its cost shows as $0."
+        (
+        "1 LLM calls with no recorded cost. No price yet for gemini-3-flash-preview, so its cost shows as $0 "
+        "until a price is added (calls are repriced automatically)."
+    )
     )
 
 

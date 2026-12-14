@@ -40,6 +40,9 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from .price_registry import DEFAULT_SEED_FILE, apply_seed, create_registry_tables
+from .providers import infer_provider
+
 logger = logging.getLogger(__name__)
 
 TURN_COLUMNS = (
@@ -84,6 +87,39 @@ STEP_COLUMNS = (
     "step_status",
     "error_message",
     "step_detail_json",
+    "created_at",
+)
+
+CALL_COLUMNS = (
+    "call_id",
+    "step_id",
+    "turn_id",
+    "call_order",
+    "step_name",
+    "provider",
+    "requested_model",
+    "response_model",
+    "billed_model",
+    "rerouted",
+    "status",
+    "error_message",
+    "latency_seconds",
+    "input_tokens_uncached",
+    "input_tokens_cached",
+    "input_tokens_cache_write",
+    "output_tokens_thinking",
+    "output_tokens_answer",
+    "cost_usd",
+    "input_cost_usd",
+    "cached_input_cost_usd",
+    "cache_write_cost_usd",
+    "output_cost_usd",
+    "priced",
+    "price_id",
+    "price_source",
+    "input_per_million",
+    "cached_input_per_million",
+    "output_per_million",
     "created_at",
 )
 
@@ -143,6 +179,47 @@ _SCHEMA = (
     "CREATE INDEX IF NOT EXISTS idx_step_analytics_turn ON chatbot_step_analytics(turn_id, step_order)",
     "CREATE INDEX IF NOT EXISTS idx_step_analytics_name ON chatbot_step_analytics(step_name, created_at)",
     "CREATE INDEX IF NOT EXISTS idx_step_analytics_model ON chatbot_step_analytics(model_name, created_at)",
+    # One row per LLM request. Derived from each step's llm_calls JSON on every
+    # write, so the journal format is unchanged; this is what cost queries read.
+    """
+    CREATE TABLE IF NOT EXISTS chatbot_llm_call_analytics (
+        call_id TEXT PRIMARY KEY,
+        step_id TEXT NOT NULL,
+        turn_id TEXT NOT NULL,
+        call_order INTEGER NOT NULL DEFAULT 0,
+        step_name TEXT,
+        provider TEXT,
+        requested_model TEXT,
+        response_model TEXT,
+        billed_model TEXT NOT NULL DEFAULT '',
+        rerouted INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'success',
+        error_message TEXT,
+        latency_seconds REAL,
+        input_tokens_uncached INTEGER NOT NULL DEFAULT 0,
+        input_tokens_cached INTEGER NOT NULL DEFAULT 0,
+        input_tokens_cache_write INTEGER NOT NULL DEFAULT 0,
+        output_tokens_thinking INTEGER NOT NULL DEFAULT 0,
+        output_tokens_answer INTEGER NOT NULL DEFAULT 0,
+        cost_usd REAL NOT NULL DEFAULT 0,
+        input_cost_usd REAL NOT NULL DEFAULT 0,
+        cached_input_cost_usd REAL NOT NULL DEFAULT 0,
+        cache_write_cost_usd REAL NOT NULL DEFAULT 0,
+        output_cost_usd REAL NOT NULL DEFAULT 0,
+        priced INTEGER NOT NULL DEFAULT 1,
+        price_id INTEGER,
+        price_source TEXT,
+        input_per_million REAL,
+        cached_input_per_million REAL,
+        output_per_million REAL,
+        created_at TEXT NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_call_analytics_turn ON chatbot_llm_call_analytics(turn_id, step_id, call_order)",
+    "CREATE INDEX IF NOT EXISTS idx_call_analytics_step ON chatbot_llm_call_analytics(step_id)",
+    "CREATE INDEX IF NOT EXISTS idx_call_analytics_billed ON chatbot_llm_call_analytics(billed_model, created_at)",
+    "CREATE INDEX IF NOT EXISTS idx_call_analytics_requested ON chatbot_llm_call_analytics(requested_model, created_at)",
+    "CREATE INDEX IF NOT EXISTS idx_call_analytics_unpriced ON chatbot_llm_call_analytics(billed_model) WHERE priced = 0",
 )
 
 # (column, type) pairs added after the initial schema. Fixed names only - never
@@ -175,17 +252,35 @@ def _add_columns(conn: sqlite3.Connection, table: str, columns: Iterable[tuple[s
     return added
 
 
-def ensure_analytics_schema(db_path: str) -> None:
-    """Create the analytics tables and indexes if missing, and enable WAL. Idempotent."""
+def _configured_seed_file() -> str | None:
+    try:
+        from ..config import settings
+
+        return settings.pricing_seed_file or None
+    except Exception:
+        return str(DEFAULT_SEED_FILE)
+
+
+def ensure_analytics_schema(db_path: str, *, seed_file: str | Path | None | bool = True) -> None:
+    """Create the analytics and price tables, migrate, backfill and seed. Idempotent.
+
+    ``seed_file=True`` uses PRICING_SEED_FILE; ``None``/``False`` skips seeding.
+    """
     path = Path(db_path)
     if path.parent:
         path.parent.mkdir(parents=True, exist_ok=True)
+    if seed_file is True:
+        seed_file = _configured_seed_file()
     conn = _connect(db_path)
     try:
         conn.execute("PRAGMA journal_mode=WAL;")
         conn.execute("BEGIN IMMEDIATE")
+        had_calls_table = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'chatbot_llm_call_analytics'"
+        ).fetchone() is not None
         for statement in _SCHEMA:
             conn.execute(statement)
+        create_registry_tables(conn)
         _add_columns(conn, "chatbot_turn_analytics", _ADDED_TURN_COLUMNS)
         if "priced" in _add_columns(conn, "chatbot_step_analytics", _ADDED_STEP_COLUMNS):
             # Rows written before the column existed carry the flag in their JSON.
@@ -195,6 +290,12 @@ def ensure_analytics_schema(db_path: str) -> None:
             )
         for statement in _POST_MIGRATION:
             conn.execute(statement)
+        if not had_calls_table:
+            backfilled = _backfill_calls(conn)
+            if backfilled:
+                logger.info("Analytics: backfilled %d LLM call rows from step history", backfilled)
+        if seed_file:
+            apply_seed(conn, seed_file)
         conn.execute("COMMIT")
     except Exception:
         if conn.in_transaction:
@@ -202,6 +303,99 @@ def ensure_analytics_schema(db_path: str) -> None:
         raise
     finally:
         conn.close()
+
+
+def _backfill_calls(conn: sqlite3.Connection) -> int:
+    count = 0
+    cursor = conn.execute(
+        "SELECT step_id, turn_id, step_name, step_detail_json, created_at FROM chatbot_step_analytics "
+        "WHERE step_detail_json IS NOT NULL"
+    )
+    while rows := cursor.fetchmany(1000):
+        batch = [call for row in rows for call in call_rows_for_step(dict(zip(
+            ("step_id", "turn_id", "step_name", "step_detail_json", "created_at"), row
+        )))]
+        if batch:
+            conn.executemany(_CALL_INSERT, batch)
+            count += len(batch)
+    return count
+
+
+def _float_or_none(value: Any) -> float | None:
+    try:
+        return None if value is None else float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _int0(value: Any) -> int:
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def call_rows_for_step(step: dict[str, Any]) -> list[tuple[Any, ...]]:
+    """Rows for chatbot_llm_call_analytics from a step row's ``llm_calls`` JSON.
+
+    Works for calls recorded before requested/response models were tracked:
+    their single ``model`` becomes both requested and billed model.
+    """
+    raw = step.get("step_detail_json")
+    if not raw:
+        return []
+    try:
+        detail = json.loads(raw) if isinstance(raw, str) else raw
+    except (TypeError, ValueError):
+        return []
+    calls = (detail or {}).get("llm_calls") or []
+    rows = []
+    for index, call in enumerate(calls):
+        if not isinstance(call, dict):
+            continue
+        billed = call.get("model") or call.get("response_model") or call.get("requested_model") or ""
+        requested = call.get("requested_model") or billed
+        price = call.get("price") or {}
+        record = {
+            "call_id": call.get("call_id") or f"{step.get('step_id')}:{index}",
+            "step_id": step.get("step_id"),
+            "turn_id": step.get("turn_id"),
+            "call_order": index + 1,
+            "step_name": step.get("step_name"),
+            "provider": call.get("provider") or infer_provider(billed),
+            "requested_model": requested or None,
+            "response_model": call.get("response_model"),
+            "billed_model": billed,
+            "rerouted": 1 if call.get("rerouted") else 0,
+            "status": call.get("status") or "success",
+            "error_message": call.get("error"),
+            "latency_seconds": _float_or_none(call.get("latency_seconds")),
+            "input_tokens_uncached": _int0(call.get("input_tokens_uncached")),
+            "input_tokens_cached": _int0(call.get("input_tokens_cached")),
+            "input_tokens_cache_write": _int0(call.get("input_tokens_cache_write")),
+            "output_tokens_thinking": _int0(call.get("output_tokens_thinking")),
+            "output_tokens_answer": _int0(call.get("output_tokens_answer")),
+            "cost_usd": _float_or_none(call.get("cost_usd")) or 0.0,
+            "input_cost_usd": _float_or_none(call.get("input_cost_usd")) or 0.0,
+            "cached_input_cost_usd": _float_or_none(call.get("cached_input_cost_usd")) or 0.0,
+            "cache_write_cost_usd": _float_or_none(call.get("cache_write_cost_usd")) or 0.0,
+            "output_cost_usd": _float_or_none(call.get("output_cost_usd")) or 0.0,
+            "priced": 1 if call.get("priced", True) else 0,
+            "price_id": price.get("price_id"),
+            "price_source": price.get("source"),
+            "input_per_million": _float_or_none(price.get("input_per_million")),
+            "cached_input_per_million": _float_or_none(price.get("cached_input_per_million")),
+            "output_per_million": _float_or_none(price.get("output_per_million")),
+            "created_at": call.get("created_at") or step.get("created_at") or datetime.now(UTC).isoformat(),
+        }
+        rows.append(tuple(record[c] for c in CALL_COLUMNS))
+    return rows
+
+
+_CALL_INSERT = (
+    f"INSERT OR REPLACE INTO chatbot_llm_call_analytics ({', '.join(CALL_COLUMNS)}) "
+    f"VALUES ({', '.join('?' for _ in CALL_COLUMNS)})"
+)
 
 
 _TURN_UPDATE = ", ".join(f"{c} = excluded.{c}" for c in TURN_COLUMNS if c not in ("turn_id", "user_rating"))
@@ -238,6 +432,13 @@ def write_turn(
                 f"ON CONFLICT(step_id) DO UPDATE SET {_STEP_UPDATE}",
                 [tuple(_step_value(step, col) for col in STEP_COLUMNS) for step in steps],
             )
+            conn.executemany(
+                "DELETE FROM chatbot_llm_call_analytics WHERE step_id = ?",
+                [(step.get("step_id"),) for step in steps],
+            )
+            calls = [row for step in steps for row in call_rows_for_step({**step, "turn_id": step.get("turn_id") or turn.get("turn_id")})]
+            if calls:
+                conn.executemany(_CALL_INSERT, calls)
         conn.execute("COMMIT")
     except Exception:
         if conn.in_transaction:
@@ -318,6 +519,11 @@ def purge_older_than(db_path: str, days: int) -> int:
     conn = _connect(db_path)
     try:
         conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            "DELETE FROM chatbot_llm_call_analytics WHERE turn_id IN "
+            "(SELECT turn_id FROM chatbot_turn_analytics WHERE created_at < ?)",
+            (cutoff,),
+        )
         conn.execute(
             "DELETE FROM chatbot_step_analytics WHERE turn_id IN "
             "(SELECT turn_id FROM chatbot_turn_analytics WHERE created_at < ?)",

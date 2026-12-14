@@ -162,6 +162,12 @@ class ConversationRepository(CostRepository):
             "SELECT * FROM chatbot_step_analytics WHERE turn_id = :id ORDER BY step_order",
             {"id": turn_id},
         ).fetchall()
+        call_rows: dict[str, list[Any]] = {}
+        for c in self._conn.execute(
+            "SELECT * FROM chatbot_llm_call_analytics WHERE turn_id = :id ORDER BY step_id, call_order",
+            {"id": turn_id},
+        ):
+            call_rows.setdefault(c["step_id"], []).append(c)
         trace = []
         for s in steps:
             try:
@@ -183,6 +189,7 @@ class ConversationRepository(CostRepository):
                     status=s["step_status"],
                     error_message=s["error_message"] or None,
                     llm_calls=calls,
+                    calls=[_call_trace(c) for c in call_rows.get(s["step_id"], [])],
                 )
             )
         return schemas.ConversationDetail(
@@ -319,3 +326,33 @@ class ConversationRepository(CostRepository):
                 ]
 
         return csv_lines(header, rows())
+
+
+def _call_trace(c: Any) -> schemas.LlmCallTrace:
+    return schemas.LlmCallTrace(
+        call_id=c["call_id"],
+        provider=c["provider"],
+        requested_model=c["requested_model"],
+        response_model=c["response_model"],
+        billed_model=c["billed_model"] or "",
+        rerouted=bool(c["rerouted"]),
+        status=c["status"],
+        error_message=c["error_message"],
+        latency_seconds=c["latency_seconds"],
+        input_tokens_uncached=c["input_tokens_uncached"],
+        input_tokens_cached=c["input_tokens_cached"],
+        input_tokens_cache_write=c["input_tokens_cache_write"],
+        output_tokens_thinking=c["output_tokens_thinking"],
+        output_tokens_answer=c["output_tokens_answer"],
+        cost_usd=_round(c["cost_usd"]) or 0.0,
+        input_cost_usd=_round(c["input_cost_usd"]) or 0.0,
+        cached_input_cost_usd=_round(c["cached_input_cost_usd"]) or 0.0,
+        cache_write_cost_usd=_round(c["cache_write_cost_usd"]) or 0.0,
+        output_cost_usd=_round(c["output_cost_usd"]) or 0.0,
+        priced=bool(c["priced"]),
+        price_source=c["price_source"],
+        price_id=c["price_id"],
+        input_per_million=c["input_per_million"],
+        cached_input_per_million=c["cached_input_per_million"],
+        output_per_million=c["output_per_million"],
+    )

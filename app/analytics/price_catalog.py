@@ -1,4 +1,9 @@
-"""Load Gemini list prices from Google's Cloud Billing Catalog API.
+"""Optional source of Gemini list prices: Google's Cloud Billing Catalog API.
+
+This is one of three price sources (see ``price_registry.py``). Prices it finds
+are stored as ``catalog`` versions in ``llm_model_prices`` (only when they
+changed), so a VM without Billing API access simply keeps using seed and
+manual prices instead of showing $0.
 
 How it works:
 - ``fetch_catalog_prices`` lists the billing services, picks the ones named in
@@ -28,7 +33,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -251,12 +256,14 @@ class PriceRefresher:
         initial_retry_seconds: float = 60,
         max_retry_seconds: float = 3600,
         on_success: Callable[[], None] | None = None,
+        on_prices: Callable[[dict[str, ModelPrice], str], None] | None = None,
     ) -> None:
         self._fetch = fetch
         self._refresh_seconds = refresh_seconds
         self._initial_retry = initial_retry_seconds
         self._max_retry = max_retry_seconds
         self._on_success = on_success
+        self._on_prices = on_prices or (lambda prices, source: install_prices(prices, source=source))
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -277,7 +284,14 @@ class PriceRefresher:
             logger.warning("Pricing: refresh failed, keeping previous prices: %s", message)
             note_refresh_attempt(error=message, next_refresh_at=None)
             return False
-        install_prices(prices, source=source)
+        try:
+            self._on_prices(prices, source)
+        except Exception as exc:
+            message = f"{type(exc).__name__}: {exc}"
+            logger.exception("Pricing: could not store catalog prices")
+            note_refresh_attempt(error=message, next_refresh_at=None)
+            return False
+        note_refresh_attempt(error=None, next_refresh_at=None, catalog_ok=True)
         if self._on_success is not None:
             try:
                 self._on_success()
@@ -311,10 +325,10 @@ def start_default_refresher() -> PriceRefresher | None:
             return _refresher
         try:
             from ..config import settings
-            from .repricing import reprice_unpriced_steps
+            from .price_registry import default_sync, record_catalog_prices
 
             if not settings.pricing_catalog_enabled:
-                logger.info("Pricing: catalog refresh disabled (PRICING_CATALOG_ENABLED=0); costs stay unpriced")
+                logger.info("Pricing: catalog refresh disabled (PRICING_CATALOG_ENABLED=0); using seed/manual prices")
                 return None
 
             def fetch() -> tuple[dict[str, ModelPrice], str]:
@@ -323,10 +337,20 @@ def start_default_refresher() -> PriceRefresher | None:
                     service_names=settings.pricing_catalog_services,
                 )
 
+            def store(prices: dict[str, ModelPrice], source: str) -> None:
+                prices = {m: replace(p, provider=p.provider or "google") for m, p in prices.items()}
+                if settings.pricing_registry_enabled:
+                    record_catalog_prices(settings.chat_history_db, prices)
+                    sync = default_sync()
+                    if sync is not None:
+                        sync.sync_once(force=True)
+                else:
+                    install_prices(prices, source=source)
+
             _refresher = PriceRefresher(
                 fetch=fetch,
                 refresh_seconds=settings.pricing_refresh_hours * 3600,
-                on_success=lambda: reprice_unpriced_steps(settings.chat_history_db),
+                on_prices=store,
             )
             _refresher.start()
         except Exception:

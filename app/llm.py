@@ -241,11 +241,18 @@ class DirectGenAIChat:
                     )
         except Exception as exc:
             # Retries above are exhausted: count it as one failed call, then re-raise.
-            record_llm_failure(self._model, exc, time.perf_counter() - call_started)
+            record_llm_failure(self._model, exc, time.perf_counter() - call_started, provider="google")
             raise
-        record_llm_response(self._model, response, time.perf_counter() - call_started)
+        # The analytics layer reads response.model_version: when Google serves a
+        # retired/rerouted model with a successor, cost follows the successor.
+        record_llm_response(self._model, response, time.perf_counter() - call_started, provider="google")
         text = getattr(response, "text", None) or str(response)
-        logger.info("LLM response (direct): model=%s text=%s", self._model, self._preview(text))
+        logger.info(
+            "LLM response (direct): model=%s served_by=%s text=%s",
+            self._model,
+            getattr(response, "model_version", None) or self._model,
+            self._preview(text),
+        )
         return SimpleNamespace(content=text)
 
 
@@ -332,7 +339,7 @@ def get_fast_llm(settings: Settings) -> DirectGenAIChat | ChatGoogleGenerativeAI
         model=settings.gemini_fast_model,
         temperature=0,
         request_timeout=settings.request_timeout_s,
-        callbacks=[build_usage_callback(settings.gemini_fast_model)],
+        callbacks=[build_usage_callback(settings.gemini_fast_model, provider="google")],
         **_vertex_kwargs(settings),
         **_api_key_kwargs(settings),
     )
@@ -363,7 +370,7 @@ def get_pro_llm(settings: Settings) -> DirectGenAIChat | ChatGoogleGenerativeAI:
         model=settings.gemini_complex_model,
         temperature=0,
         request_timeout=settings.request_timeout_s,
-        callbacks=[build_usage_callback(settings.gemini_complex_model)],
+        callbacks=[build_usage_callback(settings.gemini_complex_model, provider="google")],
         **_vertex_kwargs(settings),
         **_api_key_kwargs(settings),
     )

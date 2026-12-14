@@ -14,8 +14,9 @@ Definitions used throughout:
 - Helpful rating = turns rated >= HELPFUL_MIN_RATING / turns with any rating.
 - A session is a (user, session_id) pair: clients that omit session_id all send
   "default", so session_id alone would merge different users.
-- With a model filter, a turn is included if any of its LLM calls used that
-  model, and cost counts only that model's calls.
+- With a model (or provider) filter, a turn is included if any of its LLM calls
+  was billed to that model (answered by it), and cost counts only those calls.
+  Calls live in ``chatbot_llm_call_analytics``, one row per LLM request.
 """
 
 from __future__ import annotations
@@ -27,7 +28,6 @@ from datetime import UTC, date, datetime, time, timedelta
 from typing import Any, Literal
 
 from . import schemas
-from .pricing import known_models
 
 SUCCESS_STATUS = "success"
 NOT_RATED_FOR_SUCCESS = "cancelled"
@@ -71,6 +71,7 @@ class AnalyticsFilters:
     work_country: str | None = None
     model: str | None = None
     utc_offset_minutes: int = 0
+    provider: str | None = None
 
     @property
     def days(self) -> int:
@@ -100,6 +101,7 @@ class AnalyticsFilters:
             department=self.department,
             work_country=self.work_country,
             model=self.model,
+            provider=self.provider,
         )
 
 
@@ -139,9 +141,13 @@ def _round(value: float | None, digits: int = 10) -> float | None:
 
 # --------------------------------------------------------------------------- SQL
 
+# Calls of the turn matching the model / provider filters. The model filter
+# matches the billed model (the one that answered and was charged).
 _MODEL_CALLS = (
-    "FROM chatbot_step_analytics s, json_each(s.step_detail_json, '$.llm_calls') c "
-    "WHERE s.turn_id = t.turn_id AND json_extract(c.value, '$.model') = :model"
+    "FROM chatbot_llm_call_analytics c "
+    "WHERE c.turn_id = t.turn_id "
+    "AND (:model IS NULL OR c.billed_model = :model) "
+    "AND (:provider IS NULL OR c.provider = :provider)"
 )
 
 
@@ -154,12 +160,14 @@ def _base_cte(f: AnalyticsFilters) -> tuple[str, dict[str, Any]]:
         "department": f.department,
         "country": f.work_country,
         "model": f.model,
+        "provider": f.provider,
         "helpful": HELPFUL_MIN_RATING,
         "success": SUCCESS_STATUS,
         "not_rated": NOT_RATED_FOR_SUCCESS,
     }
-    cost = f"(SELECT COALESCE(SUM(json_extract(c.value, '$.cost_usd')), 0) {_MODEL_CALLS})" if f.model else "t.total_cost_usd"
-    model_where = f"AND EXISTS (SELECT 1 {_MODEL_CALLS})" if f.model else ""
+    call_filtered = bool(f.model or f.provider)
+    cost = f"(SELECT COALESCE(SUM(c.cost_usd), 0) {_MODEL_CALLS})" if call_filtered else "t.total_cost_usd"
+    model_where = f"AND EXISTS (SELECT 1 {_MODEL_CALLS})" if call_filtered else ""
     sql = f"""
     WITH f AS (
         SELECT
@@ -321,18 +329,17 @@ class AnalyticsRepository:
             )
         ]
         seen_models = {
-            r[0]
-            for r in self._conn.execute(
-                "SELECT DISTINCT json_extract(c.value, '$.model') "
-                "FROM chatbot_step_analytics s, json_each(s.step_detail_json, '$.llm_calls') c"
-            )
-            if r[0]
+            r[0] for r in self._conn.execute("SELECT DISTINCT billed_model FROM chatbot_llm_call_analytics") if r[0]
         }
+        providers = sorted(
+            r[0] for r in self._conn.execute("SELECT DISTINCT provider FROM chatbot_llm_call_analytics") if r[0]
+        )
         bounds = self._conn.execute("SELECT MIN(created_at), MAX(created_at) FROM chatbot_turn_analytics").fetchone()
         return schemas.FiltersResponse(
             departments=departments,
             countries=countries,
-            models=["All", *sorted(seen_models | set(known_models()))],
+            models=["All", *sorted(seen_models)],
+            providers=["All", *providers],
             date_bounds=schemas.DateBounds(min_date=self._local_date(bounds[0]), max_date=self._local_date(bounds[1])),
             utc_offset_minutes=self.utc_offset_minutes,
         )

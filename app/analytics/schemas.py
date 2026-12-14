@@ -20,7 +20,8 @@ class DateBounds(BaseModel):
 class FiltersResponse(BaseModel):
     departments: list[str]
     countries: list[str]
-    models: list[str] = Field(description="'All' first, then individual model names.")
+    models: list[str] = Field(description="'All' first, then the billed (answering) models seen in the data.")
+    providers: list[str] = Field(default_factory=lambda: ["All"], description="'All' first, then providers seen.")
     date_bounds: DateBounds
     utc_offset_minutes: int
 
@@ -33,6 +34,7 @@ class AppliedFilters(BaseModel):
     department: str | None = None
     work_country: str | None = None
     model: str | None = None
+    provider: str | None = None
 
 
 class SparkPoint(BaseModel):
@@ -160,9 +162,10 @@ class CostKpisResponse(BaseModel):
 
 
 class ModelInfo(BaseModel):
-    model: str
+    model: str = Field(description="Billed model: the model that answered. Cost is computed on it.")
     family: ModelFamily
-    priced: bool
+    priced: bool = Field(description="False while any call of this model is waiting for a price.")
+    provider: str | None = None
 
 
 class DailyCostPoint(BaseModel):
@@ -187,10 +190,33 @@ class CostTrendsResponse(BaseModel):
     summary: CostTrendSummary
 
 
+class PriceRates(BaseModel):
+    """USD per 1M tokens."""
+
+    price_id: int | None = None
+    source: str | None = Field(default=None, description="seed | catalog | manual")
+    effective_from: str | None = None
+    currency: str = "USD"
+    input_per_million: float
+    cached_input_per_million: float
+    output_per_million: float
+    cache_write_per_million: float | None = None
+    long_context_threshold: int | None = None
+    long_input_per_million: float | None = None
+    long_cached_input_per_million: float | None = None
+    long_output_per_million: float | None = None
+
+
 class ModelMixRow(BaseModel):
-    model: str
+    model: str = Field(description="Billed model: the model that answered.")
     family: ModelFamily
     priced: bool
+    provider: str | None = None
+    requested_models: list[str] = Field(default_factory=list, description="Models the app asked for that this model served.")
+    unpriced_calls: int = 0
+    tokens_in: int = 0
+    tokens_out: int = 0
+    current_price: PriceRates | None = Field(default=None, description="Price in effect now; None = no price.")
     calls: int
     failed_calls: int
     total_tokens: int
@@ -212,6 +238,8 @@ class PipelineStepRow(BaseModel):
     step_name: str
     label: str
     model: str
+    provider: str | None = None
+    requested_models: list[str] = Field(default_factory=list)
     calls: int
     failed_calls: int
     avg_input_tokens: float | None = Field(default=None, description="Per successful call.")
@@ -316,6 +344,36 @@ class TokenBreakdown(BaseModel):
     output_answer: int
 
 
+class LlmCallTrace(BaseModel):
+    """One LLM request inside a pipeline step."""
+
+    call_id: str
+    provider: str | None = None
+    requested_model: str | None = None
+    response_model: str | None = None
+    billed_model: str
+    rerouted: bool = False
+    status: str
+    error_message: str | None = None
+    latency_seconds: float | None = None
+    input_tokens_uncached: int
+    input_tokens_cached: int
+    input_tokens_cache_write: int = 0
+    output_tokens_thinking: int
+    output_tokens_answer: int
+    cost_usd: float
+    input_cost_usd: float = 0.0
+    cached_input_cost_usd: float = 0.0
+    cache_write_cost_usd: float = 0.0
+    output_cost_usd: float = 0.0
+    priced: bool
+    price_source: str | None = None
+    price_id: int | None = None
+    input_per_million: float | None = None
+    cached_input_per_million: float | None = None
+    output_per_million: float | None = None
+
+
 class PipelineTraceStep(BaseModel):
     step_order: int
     step_name: str
@@ -330,6 +388,7 @@ class PipelineTraceStep(BaseModel):
     status: str
     error_message: str | None = None
     llm_calls: int
+    calls: list[LlmCallTrace] = Field(default_factory=list)
 
 
 class ConversationDetail(BaseModel):
@@ -357,12 +416,135 @@ class ConversationDetail(BaseModel):
 
 class ModelPriceInfo(BaseModel):
     model: str
+    provider: str | None = None
+    source: str | None = None
+    effective_from: str | None = None
+    price_id: int | None = None
     input_per_million: float
     cached_input_per_million: float
     output_per_million: float
     long_context_threshold: int | None = None
     long_input_per_million: float | None = None
     long_output_per_million: float | None = None
+
+
+class ModelRoutingRow(BaseModel):
+    provider: str | None = None
+    requested_model: str = Field(description="Model the application asked for.")
+    response_model: str = Field(description="Model the provider reported as answering (billed model).")
+    rerouted: bool = Field(description="True when the provider served a different model than requested.")
+    calls: int
+    failed_calls: int
+    unpriced_calls: int
+    tokens_in: int
+    tokens_out: int
+    cost_usd: float
+    cost_share_pct: float
+    first_seen: str | None = None
+    last_seen: str | None = None
+    current_price: PriceRates | None = None
+
+
+class ModelRoutingResponse(BaseModel):
+    filters: AppliedFilters
+    total_calls: int
+    rerouted_calls: int
+    rerouted_cost_usd: float
+    unpriced_calls: int
+    rows: list[ModelRoutingRow]
+    insight: str
+
+
+class UnpricedModel(BaseModel):
+    model: str
+    provider: str | None = None
+    calls: int
+    tokens_in: int
+    tokens_out: int
+    first_seen: str | None = None
+    last_seen: str | None = None
+
+
+class PricedModelRow(BaseModel):
+    model: str
+    provider: str | None = None
+    aliases: list[str] = Field(default_factory=list)
+    current_price: PriceRates | None = None
+    versions: int = Field(description="Number of stored price versions for this model.")
+    calls: int = Field(default=0, description="Calls billed to this model (all time).")
+    cost_usd: float = 0.0
+    last_used: str | None = None
+
+
+class PricingModelsResponse(BaseModel):
+    models: list[PricedModelRow]
+    unpriced: list[UnpricedModel] = Field(description="Models answering calls with no price yet: add a price to fix.")
+
+
+class PriceVersion(PriceRates):
+    model: str
+    provider: str | None = None
+    note: str | None = None
+    created_by: str | None = None
+    created_at: str
+
+
+class PriceHistoryResponse(BaseModel):
+    model: str
+    current_price: PriceRates | None = None
+    versions: list[PriceVersion]
+
+
+class PriceCreate(BaseModel):
+    """A new price version. Rates are USD per 1M tokens."""
+
+    model: str = Field(min_length=1, max_length=200, description="Model id as the provider reports it, e.g. 'gemini-2.5-flash'.")
+    provider: str | None = Field(default=None, max_length=50, description="google | openai | anthropic | aws_bedrock | ...; inferred when empty.")
+    input_per_million: float = Field(ge=0)
+    cached_input_per_million: float | None = Field(default=None, ge=0, description="Defaults to the input rate.")
+    output_per_million: float = Field(ge=0, description="Thinking/reasoning tokens are billed at this rate too.")
+    cache_write_per_million: float | None = Field(default=None, ge=0)
+    long_context_threshold: int | None = Field(default=None, gt=0)
+    long_input_per_million: float | None = Field(default=None, ge=0)
+    long_cached_input_per_million: float | None = Field(default=None, ge=0)
+    long_output_per_million: float | None = Field(default=None, ge=0)
+    effective_from: str | None = Field(default=None, description="ISO date/time (UTC if no offset). Default: now.")
+    note: str | None = Field(default=None, max_length=500)
+
+
+class PriceCreatedResponse(BaseModel):
+    price: PriceVersion
+    repriced_calls: int
+
+
+class AliasSet(BaseModel):
+    model: str = Field(min_length=1, max_length=200, description="Priced model this alias bills as.")
+    note: str | None = Field(default=None, max_length=500)
+
+
+class AliasResponse(BaseModel):
+    alias: str
+    model: str
+    note: str | None = None
+    created_by: str | None = None
+    created_at: str
+    repriced_calls: int = 0
+
+
+class RepriceRequest(BaseModel):
+    model: str | None = Field(default=None, description="Billed model to reprice; all models when empty.")
+    start_date: date | None = None
+    end_date: date | None = None
+    force: bool = Field(
+        default=False,
+        description="Also recompute calls that are already priced (to correct a wrong price). Needs a model or date range.",
+    )
+
+
+class RepriceResponse(BaseModel):
+    calls: int
+    steps: int
+    turns: int
 
 
 class PricingStatusResponse(BaseModel):
@@ -372,6 +554,10 @@ class PricingStatusResponse(BaseModel):
     last_attempt_at: str | None = None
     next_refresh_at: str | None = None
     last_error: str | None = None
+    catalog_fetched_at: str | None = None
+    aliases: dict[str, str] = Field(default_factory=dict)
     models: list[ModelPriceInfo]
+    unpriced_calls: int = 0
+    unpriced_models: list[UnpricedModel] = Field(default_factory=list)
     unpriced_steps: int = Field(description="Steps recorded before a price was known; repriced after the next fetch.")
     telemetry: dict | None = Field(default=None, description="This worker's journal/writer counters.")

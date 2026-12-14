@@ -1,26 +1,38 @@
-"""List-price cost calculation for Gemini calls.
+"""Provider-agnostic list-price cost calculation for LLM calls.
 
-Prices are USD per 1M tokens and live only in memory, in a process-wide price
-book. ``app/analytics/price_catalog.py`` fills the book from Google's Cloud
-Billing Catalog API at startup and refreshes it daily. Nothing is hard-coded and
-no price is stored on disk: each LLM call's cost is computed when the call
-happens and that cost is what gets stored.
+Prices are USD per 1M tokens, held in a process-wide in-memory price book.
+The book is a cache of the ``llm_model_prices`` table (see
+``app/analytics/price_registry.py``), which every worker reloads on a short
+interval, so a price added through the API reaches all workers without a
+restart.
 
-Thinking and answer tokens are billed at the same output rate. Prompts larger
-than a model's long-context threshold (200k tokens for Gemini 2.5 Pro) use the
-long-context rates when the catalog publishes them.
+Price versions
+    A model can have several prices over time. Each version has an
+    ``effective_from`` timestamp and a ``source``. For a call made at time T
+    the price used is, among versions effective at T, the one with the
+    highest source rank (``manual`` > ``catalog`` > ``seed``), then the latest
+    ``effective_from``. A new price therefore never changes the cost of calls
+    made before it took effect.
 
-A model the book has no price for is reported as unpriced (cost 0.0,
-``priced=False``) rather than guessed. ``app/analytics/repricing.py`` fills in
-those costs once prices are available.
+Model names
+    Cost follows the model that *answered* (``response_model``), not the one
+    requested. Names are matched exactly first, then through aliases, then
+    with version decorations removed (``-001``, ``-2024-08-06``, ``@20240620``,
+    Bedrock ``us.anthropic.…-v1:0``). Distinct sibling models
+    (``gemini-2.5-flash-lite`` vs ``gemini-2.5-flash``) never match each other.
+
+A model with no price is reported as unpriced (cost 0.0, ``priced=False``)
+rather than guessed; ``app/analytics/repricing.py`` fills those costs in as
+soon as a price exists.
 """
 
 from __future__ import annotations
 
 import logging
+import re
 import threading
-from collections.abc import Mapping
-from dataclasses import dataclass, field
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -29,10 +41,24 @@ logger = logging.getLogger(__name__)
 PER_MILLION = 1_000_000
 DEFAULT_LONG_CONTEXT_THRESHOLD = 200_000
 
+SOURCE_MANUAL = "manual"
+SOURCE_CATALOG = "catalog"
+SOURCE_SEED = "seed"
+_SOURCE_RANK = {SOURCE_MANUAL: 3, SOURCE_CATALOG: 2, SOURCE_SEED: 1}
+_DEFAULT_RANK = 2  # sources such as a test fixture rank like the catalog
+
+
+def source_rank(source: str | None) -> int:
+    return _SOURCE_RANK.get((source or "").lower(), _DEFAULT_RANK)
+
 
 @dataclass(frozen=True)
 class ModelPrice:
-    """USD per 1M tokens. ``long_*`` apply when the prompt exceeds the threshold."""
+    """USD per 1M tokens. ``long_*`` apply when the prompt exceeds the threshold.
+
+    ``cache_write`` is what providers such as Anthropic charge for writing a
+    prompt cache; when unset, cache writes are billed at the uncached input rate.
+    """
 
     input_uncached: float
     input_cached: float
@@ -41,6 +67,16 @@ class ModelPrice:
     long_input_cached: float | None = None
     long_output: float | None = None
     long_context_threshold: int = DEFAULT_LONG_CONTEXT_THRESHOLD
+    cache_write: float | None = None
+    provider: str | None = None
+    source: str | None = None
+    effective_from: str | None = None  # ISO-8601 UTC; None = applies to all time
+    price_id: int | None = None
+    currency: str = "USD"
+
+    @property
+    def has_long_context(self) -> bool:
+        return self.long_input_uncached is not None
 
     def rates_for(self, prompt_tokens: int) -> tuple[float, float, float]:
         """(uncached input, cached input, output) for a prompt of this size."""
@@ -52,23 +88,37 @@ class ModelPrice:
             )
         return self.input_uncached, self.input_cached, self.output
 
+    def cache_write_rate(self, prompt_tokens: int) -> float:
+        if self.cache_write is not None:
+            return self.cache_write
+        return self.rates_for(prompt_tokens)[0]
+
 
 @dataclass(frozen=True)
 class TokenUsage:
-    """Token counts for one LLM call. ``input_uncached`` excludes cached tokens."""
+    """Token counts for one LLM call.
+
+    ``input_uncached`` excludes cached and cache-write tokens, so the four input
+    and output fields never overlap.
+    """
 
     input_uncached: int = 0
     input_cached: int = 0
     output_thinking: int = 0
     output_answer: int = 0
+    input_cache_write: int = 0
 
     @property
     def input_total(self) -> int:
-        return self.input_uncached + self.input_cached
+        return self.input_uncached + self.input_cached + self.input_cache_write
+
+    @property
+    def output_total(self) -> int:
+        return self.output_thinking + self.output_answer
 
     @property
     def total(self) -> int:
-        return self.input_uncached + self.input_cached + self.output_thinking + self.output_answer
+        return self.input_total + self.output_total
 
 
 @dataclass(frozen=True)
@@ -76,18 +126,42 @@ class CostResult:
     cost_usd: float
     priced: bool
     price_key: str | None
+    price: ModelPrice | None = None
+    input_cost_usd: float = 0.0
+    cached_input_cost_usd: float = 0.0
+    cache_write_cost_usd: float = 0.0
+    output_cost_usd: float = 0.0
+    rates: tuple[float, float, float] | None = None  # (input, cached input, output) actually applied
+
+    def price_snapshot(self) -> dict[str, Any] | None:
+        """The exact rates used, stored with the call so its cost can always be explained."""
+        if self.price is None or self.rates is None:
+            return None
+        return {
+            "price_id": self.price.price_id,
+            "price_key": self.price_key,
+            "source": self.price.source,
+            "provider": self.price.provider,
+            "effective_from": self.price.effective_from,
+            "currency": self.price.currency,
+            "input_per_million": self.rates[0],
+            "cached_input_per_million": self.rates[1],
+            "output_per_million": self.rates[2],
+        }
 
 
 @dataclass
 class _PriceBook:
-    """Process-wide, in-memory prices. Replaced as a whole on each refresh."""
+    """Process-wide, in-memory prices. Replaced as a whole on each reload."""
 
-    prices: dict[str, ModelPrice] = field(default_factory=dict)
+    versions: dict[str, list[ModelPrice]] = field(default_factory=dict)
+    aliases: dict[str, str] = field(default_factory=dict)
     source: str | None = None
     fetched_at: str | None = None
     last_error: str | None = None
     last_attempt_at: str | None = None
     next_refresh_at: str | None = None
+    catalog_fetched_at: str | None = None
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
 
@@ -101,114 +175,238 @@ def _now_iso() -> str:
     return datetime.now(UTC).isoformat()
 
 
-def install_prices(prices: Mapping[str, ModelPrice], *, source: str) -> None:
-    """Replace the whole price book. Keys are normalized model names."""
-    normalized = {normalize_model_name(k): v for k, v in prices.items() if normalize_model_name(k)}
+def to_utc_iso(value: str | datetime | None) -> str | None:
+    """Normalize a date or timestamp to a comparable ISO-8601 UTC string."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, datetime):
+        dt = value
+    else:
+        text = str(value).strip().replace("Z", "+00:00")
+        dt = datetime.fromisoformat(text)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC).isoformat()
+
+
+# --------------------------------------------------------------------------- names
+
+
+_PATH_PREFIX_RE = re.compile(r"^.*/")
+_REGION_PREFIX_RE = re.compile(r"^(us|eu|apac|global|us-gov|ca|jp|au)\.")
+_VENDOR_PREFIX_RE = re.compile(r"^(anthropic|amazon|meta|mistral|cohere|ai21|deepseek|qwen|openai|writer|google)\.")
+_VERSION_SUFFIX_RES = (
+    re.compile(r"@[\w.-]+$"),            # claude-3-5-sonnet@20240620 (Vertex)
+    re.compile(r":\d+$"),                # Bedrock ...-v1:0
+    re.compile(r"-v\d+$"),               # Bedrock ...-v1
+    re.compile(r"-\d{4}-\d{2}-\d{2}$"),  # gpt-4o-2024-08-06
+    re.compile(r"-\d{8}$"),              # claude-3-5-sonnet-20240620
+    re.compile(r"-\d{3}$"),              # gemini-2.5-flash-001
+)
+
+
+def normalize_model_name(model: str | None) -> str:
+    """Lower-case and strip resource paths: 'publishers/google/models/gemini-2.5-pro' -> 'gemini-2.5-pro'."""
+    name = (model or "").strip().lower()
+    return _PATH_PREFIX_RE.sub("", name)
+
+
+def model_name_candidates(model: str | None) -> list[str]:
+    """Names to try for a price, most specific first."""
+    name = normalize_model_name(model)
+    if not name:
+        return []
+    candidates = [name]
+    stripped = _VENDOR_PREFIX_RE.sub("", _REGION_PREFIX_RE.sub("", name))
+    if stripped != name:
+        candidates.append(stripped)
+    current = stripped
+    changed = True
+    while changed:
+        changed = False
+        for pattern in _VERSION_SUFFIX_RES:
+            shorter = pattern.sub("", current)
+            if shorter != current and shorter:
+                current = shorter
+                candidates.append(current)
+                changed = True
+    return list(dict.fromkeys(candidates))
+
+
+# --------------------------------------------------------------------------- book maintenance
+
+
+def _group(prices: Iterable[tuple[str, ModelPrice]]) -> dict[str, list[ModelPrice]]:
+    versions: dict[str, list[ModelPrice]] = {}
+    for model, price in prices:
+        key = normalize_model_name(model)
+        if not key:
+            continue
+        price = replace(price, effective_from=to_utc_iso(price.effective_from))
+        versions.setdefault(key, []).append(price)
+    return versions
+
+
+def _install(versions: dict[str, list[ModelPrice]], aliases: Mapping[str, str], source: str) -> None:
     with _book.lock:
-        _book.prices = normalized
+        _book.versions = versions
+        _book.aliases = {normalize_model_name(a): normalize_model_name(m) for a, m in aliases.items() if a and m}
         _book.source = source
         _book.fetched_at = _now_iso()
         _book.last_error = None
     with _warn_lock:
         _warned_models.clear()
-    logger.info("Pricing: installed %d model prices from %s: %s", len(normalized), source, sorted(normalized))
+
+
+def install_prices(prices: Mapping[str, ModelPrice], *, source: str) -> None:
+    """Replace the whole book with one price per model, valid for all time."""
+    versions = _group((model, replace(price, source=price.source or source)) for model, price in prices.items())
+    _install(versions, {}, source)
+    logger.info("Pricing: installed %d model prices from %s: %s", len(versions), source, sorted(versions))
+
+
+def install_price_versions(
+    prices: Iterable[tuple[str, ModelPrice]],
+    *,
+    aliases: Mapping[str, str] | None = None,
+    source: str,
+) -> None:
+    """Replace the whole book with dated price versions (from the registry table)."""
+    versions = _group(prices)
+    _install(versions, aliases or {}, source)
+    logger.debug("Pricing: loaded %d models (%d versions) from %s",
+                 len(versions), sum(len(v) for v in versions.values()), source)
 
 
 def clear_prices() -> None:
     """Empty the price book (used by tests and on explicit reset)."""
     with _book.lock:
-        _book.prices = {}
+        _book.versions = {}
+        _book.aliases = {}
         _book.source = None
         _book.fetched_at = None
 
 
-def note_refresh_attempt(*, error: str | None, next_refresh_at: str | None) -> None:
-    """Record the outcome of a refresh attempt for the status endpoint."""
+def note_refresh_attempt(*, error: str | None, next_refresh_at: str | None, catalog_ok: bool = False) -> None:
+    """Record the outcome of a catalog refresh attempt for the status endpoint."""
     with _book.lock:
         _book.last_attempt_at = _now_iso()
-        _book.next_refresh_at = next_refresh_at
+        if next_refresh_at is not None:
+            _book.next_refresh_at = next_refresh_at
         if error is not None:
             _book.last_error = error
+        if catalog_ok:
+            _book.catalog_fetched_at = _book.last_attempt_at
+            _book.last_error = None
+
+
+# --------------------------------------------------------------------------- lookup
+
+
+def _pick(versions: list[ModelPrice], at: str | None) -> ModelPrice | None:
+    effective = [v for v in versions if v.effective_from is None or at is None or v.effective_from <= at]
+    if not effective:
+        return None
+    return max(effective, key=lambda v: (source_rank(v.source), v.effective_from or "", v.price_id or 0))
 
 
 def current_prices() -> dict[str, ModelPrice]:
+    """The price each model has right now."""
+    now = _now_iso()
     with _book.lock:
-        return dict(_book.prices)
+        versions = dict(_book.versions)
+    return {model: price for model, vs in versions.items() if (price := _pick(vs, now)) is not None}
 
 
 def known_models() -> list[str]:
     with _book.lock:
-        return sorted(_book.prices)
+        return sorted(_book.versions)
 
 
 def has_prices() -> bool:
     with _book.lock:
-        return bool(_book.prices)
+        return bool(_book.versions)
 
 
-def price_status() -> dict[str, Any]:
-    with _book.lock:
-        return {
-            "loaded": bool(_book.prices),
-            "source": _book.source,
-            "fetched_at": _book.fetched_at,
-            "last_attempt_at": _book.last_attempt_at,
-            "next_refresh_at": _book.next_refresh_at,
-            "last_error": _book.last_error,
-            "models": [
-                {
-                    "model": name,
-                    "input_per_million": p.input_uncached,
-                    "cached_input_per_million": p.input_cached,
-                    "output_per_million": p.output,
-                    "long_context_threshold": p.long_context_threshold if p.long_input_uncached is not None else None,
-                    "long_input_per_million": p.long_input_uncached,
-                    "long_output_per_million": p.long_output,
-                }
-                for name, p in sorted(_book.prices.items())
-            ],
-        }
-
-
-def normalize_model_name(model: str | None) -> str:
-    """Strip resource prefixes so 'publishers/google/models/gemini-2.5-pro' -> 'gemini-2.5-pro'."""
-    name = (model or "").strip().lower()
-    return name.rsplit("/", 1)[-1]
-
-
-def resolve_price(model: str | None) -> tuple[str | None, ModelPrice | None]:
-    """Match a model name to a price entry.
-
-    Exact names win; otherwise a versioned variant such as 'gemini-2.5-flash-001'
-    matches its base. A distinct sibling model ('gemini-2.5-flash-lite') does not.
-    """
-    name = normalize_model_name(model)
-    if not name:
+def resolve_price(model: str | None, at: str | datetime | None = None) -> tuple[str | None, ModelPrice | None]:
+    """Match a model name to the price in effect at ``at`` (default: now)."""
+    candidates = model_name_candidates(model)
+    if not candidates:
         return None, None
-    prices = current_prices()
-    if name in prices:
-        return name, prices[name]
-    for key, price in prices.items():
-        suffix = name[len(key):]
-        if name.startswith(key + "-") and suffix[1:].isdigit():
-            return key, price
+    when = to_utc_iso(at) if at is not None else _now_iso()
+    with _book.lock:
+        versions = _book.versions
+        aliases = _book.aliases
+    for name in candidates:
+        for key in (name, aliases.get(name)):
+            if key and key in versions:
+                price = _pick(versions[key], when)
+                if price is not None:
+                    return key, price
     return None, None
 
 
-def calculate_cost(model: str | None, usage: TokenUsage) -> CostResult:
-    key, price = resolve_price(model)
+def calculate_cost(model: str | None, usage: TokenUsage, at: str | datetime | None = None) -> CostResult:
+    key, price = resolve_price(model, at)
     if price is None:
         if model and usage.total:
             with _warn_lock:
                 first = model not in _warned_models
                 _warned_models.add(model)
             if first:
-                logger.warning("Analytics: no list price for model=%s yet; recorded as unpriced", model)
+                logger.warning("Analytics: no list price for model=%s; recorded as unpriced until one is added", model)
         return CostResult(cost_usd=0.0, priced=False, price_key=None)
     uncached_rate, cached_rate, output_rate = price.rates_for(usage.input_total)
-    cost = (
-        usage.input_uncached * uncached_rate
-        + usage.input_cached * cached_rate
-        + (usage.output_thinking + usage.output_answer) * output_rate
-    ) / PER_MILLION
-    return CostResult(cost_usd=cost, priced=True, price_key=key)
+    input_cost = usage.input_uncached * uncached_rate / PER_MILLION
+    cached_cost = usage.input_cached * cached_rate / PER_MILLION
+    write_cost = usage.input_cache_write * price.cache_write_rate(usage.input_total) / PER_MILLION
+    output_cost = usage.output_total * output_rate / PER_MILLION
+    return CostResult(
+        cost_usd=input_cost + cached_cost + write_cost + output_cost,
+        priced=True,
+        price_key=key,
+        price=price,
+        input_cost_usd=input_cost,
+        cached_input_cost_usd=cached_cost,
+        cache_write_cost_usd=write_cost,
+        output_cost_usd=output_cost,
+        rates=(uncached_rate, cached_rate, output_rate),
+    )
+
+
+# --------------------------------------------------------------------------- status
+
+
+def price_to_dict(model: str, p: ModelPrice) -> dict[str, Any]:
+    return {
+        "model": model,
+        "provider": p.provider,
+        "source": p.source,
+        "effective_from": p.effective_from,
+        "price_id": p.price_id,
+        "currency": p.currency,
+        "input_per_million": p.input_uncached,
+        "cached_input_per_million": p.input_cached,
+        "output_per_million": p.output,
+        "cache_write_per_million": p.cache_write,
+        "long_context_threshold": p.long_context_threshold if p.has_long_context else None,
+        "long_input_per_million": p.long_input_uncached,
+        "long_cached_input_per_million": p.long_input_cached,
+        "long_output_per_million": p.long_output,
+    }
+
+
+def price_status() -> dict[str, Any]:
+    prices = current_prices()
+    with _book.lock:
+        return {
+            "loaded": bool(_book.versions),
+            "source": _book.source,
+            "fetched_at": _book.fetched_at,
+            "catalog_fetched_at": _book.catalog_fetched_at,
+            "last_attempt_at": _book.last_attempt_at,
+            "next_refresh_at": _book.next_refresh_at,
+            "last_error": _book.last_error,
+            "aliases": dict(sorted(_book.aliases.items())),
+            "models": [price_to_dict(name, p) for name, p in sorted(prices.items())],
+        }

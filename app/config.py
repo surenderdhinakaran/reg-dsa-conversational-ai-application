@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import os
+from pathlib import Path
 
 try:
     from dotenv import load_dotenv
@@ -172,7 +173,25 @@ class Settings:
     # Delete analytics turns older than this many days. 0 keeps everything.
     analytics_retention_days: int = int(_get_env("ANALYTICS_RETENTION_DAYS", "0"))
 
-    # Live Gemini list prices from Google's Cloud Billing Catalog API (kept in memory only).
+    # Model price registry (llm_model_prices table): seed defaults + catalog + manual prices.
+    # Every worker reloads it this often, so prices added through the API apply without a restart.
+    pricing_registry_enabled: bool = _get_bool("PRICING_REGISTRY_ENABLED", True)
+    pricing_reload_seconds: float = float(_get_env("PRICING_RELOAD_SECONDS", "60"))
+    # JSON file of default prices inserted (once) as source='seed'.
+    # Empty = the bundled app/analytics/default_model_prices.json; "none" = no seeding.
+    pricing_seed_file: str = (
+        ""
+        if _get_env("PRICING_SEED_FILE").lower() in {"none", "off", "0", "false"}
+        else _get_env("PRICING_SEED_FILE")
+        or str(Path(__file__).resolve().parent / "analytics" / "default_model_prices.json")
+    )
+    # Emails (comma separated, case-insensitive) allowed to add prices/aliases and trigger
+    # repricing through /analytics/pricing/*. Empty = those write endpoints are disabled.
+    analytics_admin_emails: list[str] = field(
+        default_factory=lambda: [e.lower() for e in _get_env_list("ANALYTICS_ADMIN_EMAILS")]
+    )
+
+    # Optional: Gemini list prices from Google's Cloud Billing Catalog API, stored as 'catalog' prices.
     pricing_catalog_enabled: bool = _get_bool("PRICING_CATALOG_ENABLED", True)
     # API key with the Cloud Billing API enabled. Empty = Application Default Credentials.
     pricing_catalog_api_key: str = _get_env("PRICING_CATALOG_API_KEY", "")

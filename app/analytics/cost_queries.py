@@ -1,9 +1,16 @@
 """Aggregation queries behind the Cost & Tokens tab.
 
-Cost and token figures come from individual LLM calls (``llm_calls`` in each
-step's detail JSON), exposed as a ``calls`` CTE built on the same filtered turn
-set as the Overview tab. That keeps one source of truth and lets the model
-filter apply per call: with ``model`` set, only that model's calls count.
+Cost and token figures come from individual LLM calls
+(``chatbot_llm_call_analytics``, one row per request), exposed as a ``calls``
+CTE built on the same filtered turn set as the Overview tab. That keeps one
+source of truth and lets the model filter apply per call: with ``model`` set,
+only calls billed to that model count.
+
+Model naming:
+- requested model = what the application asked for (config).
+- response / billed model = what the provider says answered. Cost is always
+  computed on this one, so a retired model routed to a successor is charged
+  at the successor's price.
 
 Definitions:
 - Tokens In = uncached + cached input. Cache hit rate = cached / Tokens In.
@@ -24,7 +31,7 @@ from datetime import date
 from typing import Any
 
 from . import schemas
-from .pricing import resolve_price
+from .pricing import price_to_dict, resolve_price
 from .queries import (
     UNKNOWN_LABEL,
     AnalyticsFilters,
@@ -70,24 +77,30 @@ _CALLS_CTE = """
             f.turn_id,
             f.local_ts,
             f.department,
-            s.step_name,
-            COALESCE(json_extract(c.value, '$.model'), '') AS model,
-            COALESCE(json_extract(c.value, '$.input_tokens_uncached'), 0) AS in_uncached,
-            COALESCE(json_extract(c.value, '$.input_tokens_cached'), 0) AS in_cached,
-            COALESCE(json_extract(c.value, '$.output_tokens_thinking'), 0) AS out_thinking,
-            COALESCE(json_extract(c.value, '$.output_tokens_answer'), 0) AS out_answer,
-            COALESCE(json_extract(c.value, '$.cost_usd'), 0) AS cost,
-            COALESCE(json_extract(c.value, '$.status'), 'success') AS status
+            COALESCE(c.step_name, '') AS step_name,
+            c.billed_model AS model,
+            COALESCE(c.requested_model, c.billed_model) AS requested_model,
+            COALESCE(c.provider, 'unknown') AS provider,
+            c.rerouted,
+            c.created_at,
+            c.input_tokens_uncached + c.input_tokens_cache_write AS in_uncached,
+            c.input_tokens_cached AS in_cached,
+            c.output_tokens_thinking AS out_thinking,
+            c.output_tokens_answer AS out_answer,
+            c.cost_usd AS cost,
+            c.priced,
+            c.status
         FROM f
-        JOIN chatbot_step_analytics s ON s.turn_id = f.turn_id
-        JOIN json_each(s.step_detail_json, '$.llm_calls') c
-        WHERE :model IS NULL OR json_extract(c.value, '$.model') = :model
+        JOIN chatbot_llm_call_analytics c ON c.turn_id = f.turn_id
+        WHERE (:model IS NULL OR c.billed_model = :model)
+          AND (:provider IS NULL OR c.provider = :provider)
     )
 """
 
 _TOKENS = "in_uncached + in_cached + out_thinking + out_answer"
 _FAILED = "CASE WHEN status != 'success' THEN 1 ELSE 0 END"
 _SUCCEEDED = "CASE WHEN status = 'success' THEN 1 ELSE 0 END"
+_UNPRICED = "CASE WHEN status = 'success' AND priced = 0 THEN 1 ELSE 0 END"
 
 
 def model_family(model: str | None) -> str:
@@ -101,6 +114,17 @@ def model_family(model: str | None) -> str:
 
 def is_priced(model: str | None) -> bool:
     return resolve_price(model)[1] is not None
+
+
+def current_price(model: str | None) -> schemas.PriceRates | None:
+    """The price in effect now for ``model`` (through aliases / dated names), or None."""
+    key, price = resolve_price(model)
+    if price is None:
+        return None
+    data = price_to_dict(key or "", price)
+    data.pop("model", None)
+    data.pop("provider", None)
+    return schemas.PriceRates(**data)
 
 
 @dataclass(frozen=True)
@@ -237,11 +261,16 @@ class CostRepository(AnalyticsRepository):
     def cost_trends(self, f: AnalyticsFilters) -> schemas.CostTrendsResponse:
         rows = self._calls_query(
             f,
-            "SELECT date(local_ts) AS day, model, COALESCE(SUM(cost), 0) AS cost FROM calls GROUP BY day, model",
+            f"SELECT date(local_ts) AS day, model, MAX(provider) AS provider, COALESCE(SUM(cost), 0) AS cost, "
+            f"COALESCE(SUM({_UNPRICED}), 0) AS unpriced FROM calls GROUP BY day, model",
         )
         per_day: dict[date, dict[str, float]] = {}
         model_cost: dict[str, float] = {}
+        model_provider: dict[str, str] = {}
+        model_unpriced: dict[str, int] = {}
         for row in rows:
+            model_provider[row["model"]] = row["provider"]
+            model_unpriced[row["model"]] = model_unpriced.get(row["model"], 0) + row["unpriced"]
             per_day.setdefault(date.fromisoformat(row["day"]), {})[row["model"]] = row["cost"]
             model_cost[row["model"]] = model_cost.get(row["model"], 0.0) + row["cost"]
         models = sorted(model_cost, key=lambda m: (-model_cost[m], m))
@@ -271,7 +300,12 @@ class CostRepository(AnalyticsRepository):
 
         return schemas.CostTrendsResponse(
             filters=f.applied(),
-            models=[schemas.ModelInfo(model=m, family=model_family(m), priced=is_priced(m)) for m in models],
+            models=[
+                schemas.ModelInfo(
+                    model=m, family=model_family(m), priced=model_unpriced.get(m, 0) == 0, provider=model_provider.get(m)
+                )
+                for m in models
+            ],
             daily=daily,
             summary=schemas.CostTrendSummary(
                 weekday_avg_cost_usd=_round(ratio(weekday_total, weekday_days)) or 0.0,
@@ -288,8 +322,13 @@ class CostRepository(AnalyticsRepository):
             f,
             f"""
             SELECT model,
+                   MAX(provider) AS provider,
+                   group_concat(DISTINCT requested_model) AS requested,
                    COUNT(*) AS calls,
                    COALESCE(SUM({_FAILED}), 0) AS failed,
+                   COALESCE(SUM({_UNPRICED}), 0) AS unpriced,
+                   COALESCE(SUM(in_uncached + in_cached), 0) AS tokens_in,
+                   COALESCE(SUM(out_thinking + out_answer), 0) AS tokens_out,
                    COALESCE(SUM({_TOKENS}), 0) AS tokens,
                    COALESCE(SUM(cost), 0) AS cost
             FROM calls
@@ -303,7 +342,13 @@ class CostRepository(AnalyticsRepository):
             schemas.ModelMixRow(
                 model=r["model"],
                 family=model_family(r["model"]),
-                priced=is_priced(r["model"]),
+                priced=r["unpriced"] == 0,
+                provider=r["provider"],
+                requested_models=sorted(set((r["requested"] or "").split(",")) - {""}),
+                unpriced_calls=r["unpriced"],
+                tokens_in=r["tokens_in"],
+                tokens_out=r["tokens_out"],
+                current_price=current_price(r["model"]),
                 calls=r["calls"],
                 failed_calls=r["failed"],
                 total_tokens=r["tokens"],
@@ -328,6 +373,8 @@ class CostRepository(AnalyticsRepository):
             f"""
             SELECT step_name,
                    model,
+                   MAX(provider) AS provider,
+                   group_concat(DISTINCT requested_model) AS requested,
                    COUNT(*) AS calls,
                    COALESCE(SUM({_FAILED}), 0) AS failed,
                    COALESCE(SUM({_SUCCEEDED}), 0) AS succeeded,
@@ -348,6 +395,8 @@ class CostRepository(AnalyticsRepository):
                     step_name=r["step_name"],
                     label=STEP_LABELS.get(r["step_name"], r["step_name"].replace("_", " ").capitalize()),
                     model=r["model"],
+                    provider=r["provider"],
+                    requested_models=sorted(set((r["requested"] or "").split(",")) - {""}),
                     calls=r["calls"],
                     failed_calls=r["failed"],
                     avg_input_tokens=_round(ratio(r["tokens_in"], r["succeeded"]), 2),
@@ -357,6 +406,61 @@ class CostRepository(AnalyticsRepository):
                 )
                 for r in rows
             ],
+        )
+
+    def model_routing(self, f: AnalyticsFilters) -> schemas.ModelRoutingResponse:
+        """Requested model -> answering model, with calls and cost on each path."""
+        rows = self._calls_query(
+            f,
+            f"""
+            SELECT provider,
+                   requested_model,
+                   model AS response_model,
+                   MAX(rerouted) AS rerouted,
+                   COUNT(*) AS calls,
+                   COALESCE(SUM({_FAILED}), 0) AS failed,
+                   COALESCE(SUM({_UNPRICED}), 0) AS unpriced,
+                   COALESCE(SUM(in_uncached + in_cached), 0) AS tokens_in,
+                   COALESCE(SUM(out_thinking + out_answer), 0) AS tokens_out,
+                   COALESCE(SUM(cost), 0) AS cost,
+                   MIN(created_at) AS first_seen,
+                   MAX(created_at) AS last_seen
+            FROM calls
+            GROUP BY provider, requested_model, response_model
+            ORDER BY cost DESC, calls DESC, requested_model, response_model
+            """,
+        )
+        total_calls = sum(r["calls"] for r in rows)
+        total_cost = sum(r["cost"] for r in rows)
+        out = [
+            schemas.ModelRoutingRow(
+                provider=r["provider"],
+                requested_model=r["requested_model"] or "",
+                response_model=r["response_model"] or "",
+                rerouted=bool(r["rerouted"]),
+                calls=r["calls"],
+                failed_calls=r["failed"],
+                unpriced_calls=r["unpriced"],
+                tokens_in=r["tokens_in"],
+                tokens_out=r["tokens_out"],
+                cost_usd=_round(r["cost"]) or 0.0,
+                cost_share_pct=_round(percent(r["cost"], total_cost), 2) or 0.0,
+                first_seen=r["first_seen"],
+                last_seen=r["last_seen"],
+                current_price=current_price(r["response_model"]),
+            )
+            for r in rows
+        ]
+        rerouted = [r for r in out if r.rerouted]
+        unpriced = sum(r.unpriced_calls for r in out)
+        return schemas.ModelRoutingResponse(
+            filters=f.applied(),
+            total_calls=total_calls,
+            rerouted_calls=sum(r.calls for r in rerouted),
+            rerouted_cost_usd=_round(sum(r.cost_usd for r in rerouted)) or 0.0,
+            unpriced_calls=unpriced,
+            rows=out,
+            insight=model_routing_insight(out, unpriced),
         )
 
     def token_composition(self, f: AnalyticsFilters) -> schemas.TokenCompositionResponse:
@@ -454,13 +558,33 @@ class CostRepository(AnalyticsRepository):
         )
 
 
+def model_routing_insight(rows: list[schemas.ModelRoutingRow], unpriced: int) -> str:
+    if not rows:
+        return "No LLM calls in this period."
+    parts = []
+    for r in (r for r in rows if r.rerouted):
+        parts.append(
+            f"{r.requested_model} was served by {r.response_model} for {r.calls} calls "
+            f"(${r.cost_usd:.4f}, priced at {r.response_model})."
+        )
+    if not parts:
+        parts.append("Every call was answered by the model that was requested.")
+    if unpriced:
+        missing = sorted({r.response_model for r in rows if r.unpriced_calls})
+        parts.append(
+            f"{unpriced} calls on {', '.join(missing)} have no price yet; add one and their cost is filled in automatically."
+        )
+    return " ".join(parts)
+
+
 def model_mix_insight(rows: list[schemas.ModelMixRow], total_cost: float) -> str:
     """One-sentence summary of how calls and cost split across models."""
     if not rows:
         return "No LLM calls in this period."
     unpriced = [r.model for r in rows if not r.priced and r.calls]
     unpriced_note = (
-        f" No list price for {', '.join(unpriced)}, so {'its' if len(unpriced) == 1 else 'their'} cost shows as $0."
+        f" No price yet for {', '.join(unpriced)}, so {'its' if len(unpriced) == 1 else 'their'} cost shows as $0"
+        " until a price is added (calls are repriced automatically)."
         if unpriced
         else ""
     )
