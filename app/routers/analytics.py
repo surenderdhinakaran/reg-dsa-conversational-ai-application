@@ -240,8 +240,22 @@ def pricing_status(repo: Repo) -> schemas.PricingStatusResponse:
     """Where current prices came from, and which models still wait for a price."""
     writer = get_default_writer()
     waiting = unpriced_models(repo._conn)
+    status = pricing.price_status()
+    last_change = repo._conn.execute(
+        "SELECT MAX(created_at) FROM llm_model_prices WHERE source = 'catalog'"
+    ).fetchone()
+    catalog = {
+        "enabled": settings.pricing_catalog_enabled,
+        "services": settings.pricing_catalog_services,
+        "refresh_hours": settings.pricing_refresh_hours,
+        "last_success_at": status.get("catalog_fetched_at"),
+        "last_error": status.get("last_error"),
+        "next_refresh_at": status.get("next_refresh_at"),
+        "last_price_stored_at": last_change[0] if last_change else None,
+    }
     return schemas.PricingStatusResponse(
-        **pricing.price_status(),
+        **status,
+        catalog=catalog,
         unpriced_calls=sum(m["calls"] for m in waiting),
         unpriced_models=[schemas.UnpricedModel(**m) for m in waiting],
         unpriced_steps=count_unpriced_steps(repo._conn),
@@ -289,33 +303,31 @@ def pricing_models(repo: Repo) -> schemas.PricingModelsResponse:
     conn = repo._conn
     versions = price_registry.list_prices(conn)
     aliases = price_registry.list_aliases(conn)
+    # One row per (model, provider): the same model name is priced differently on
+    # Vertex AI (google_vertex) and the Gemini Developer API (google).
     usage = {
-        r[0]: (r[1], r[2] or 0.0, r[3])
+        (r[0], r[1] or ""): (r[2], r[3] or 0.0, r[4])
         for r in conn.execute(
-            "SELECT billed_model, COUNT(*), SUM(cost_usd), MAX(created_at) FROM chatbot_llm_call_analytics GROUP BY billed_model"
+            "SELECT billed_model, provider, COUNT(*), SUM(cost_usd), MAX(created_at) "
+            "FROM chatbot_llm_call_analytics GROUP BY billed_model, provider"
         )
     }
-    by_model: dict[str, list[dict[str, Any]]] = {}
+    by_key: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for v in versions:
-        by_model.setdefault(v["model"], []).append(v)
-    if not by_model:  # registry disabled: describe the in-memory book instead
-        by_model = {name: [] for name in pricing.current_prices()}
-    used_providers = {
-        r[0]: r[1] for r in conn.execute("SELECT billed_model, MAX(provider) FROM chatbot_llm_call_analytics GROUP BY billed_model")
-    }
-    # Models answering calls are listed too: they are usually priced by the price engine.
-    for model in usage:
-        if model:
-            by_model.setdefault(model, [])
+        by_key.setdefault((v["model"], v.get("provider") or ""), []).append(v)
+    if not by_key:  # registry disabled: describe the in-memory book instead
+        by_key = {(name, p.provider or ""): [] for name, p in pricing.current_prices().items()}
+    for key in usage:  # models that answered calls, priced or not
+        if key[0]:
+            by_key.setdefault(key, [])
     rows = []
-    for model, model_versions in sorted(by_model.items()):
-        calls, cost, last = usage.get(model, (0, 0.0, None))
-        provider = (model_versions[0].get("provider") if model_versions else None) or used_providers.get(model)
-        price = current_price(model, provider)  # None = no price now (see "unpriced")
+    for (model, provider), model_versions in sorted(by_key.items()):
+        calls, cost, last = usage.get((model, provider), (0, 0.0, None))
+        price = current_price(model, provider or None)  # None = no price now (see "unpriced")
         rows.append(
             schemas.PricedModelRow(
                 model=model,
-                provider=provider,
+                provider=provider or None,
                 aliases=sorted(a["alias"] for a in aliases if a["model"] == model),
                 current_price=price,
                 versions=len(model_versions),

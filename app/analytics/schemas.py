@@ -194,7 +194,7 @@ class PriceRates(BaseModel):
     """USD per 1M tokens."""
 
     price_id: int | None = None
-    source: str | None = Field(default=None, description="manual | genai-prices@<version> | catalog | seed")
+    source: str | None = Field(default=None, description="manual | catalog | seed | provisioned_throughput")
     effective_from: str | None = None
     currency: str = "USD"
     input_per_million: float
@@ -471,7 +471,7 @@ class PricedModelRow(BaseModel):
     provider: str | None = None
     aliases: list[str] = Field(default_factory=list)
     current_price: PriceRates | None = None
-    versions: int = Field(description="Stored price versions (manual/seed/catalog); 0 = priced by the price engine only.")
+    versions: int = Field(description="Stored price versions (manual/catalog/seed) for this model and provider.")
     calls: int = Field(default=0, description="Calls billed to this model (all time).")
     cost_usd: float = 0.0
     last_used: str | None = None
@@ -557,7 +557,7 @@ class PricingStatusResponse(BaseModel):
     last_error: str | None = None
     catalog_fetched_at: str | None = None
     aliases: dict[str, str] = Field(default_factory=dict)
-    engine: dict | None = Field(default=None, description="Price engine (genai-prices) version and data status.")
+    catalog: dict | None = Field(default=None, description="Automatic price updates from Google's Cloud Billing Catalog.")
     models: list[ModelPriceInfo]
     unpriced_calls: int = 0
     unpriced_models: list[UnpricedModel] = Field(default_factory=list)

@@ -12,7 +12,6 @@ import tempfile
 
 os.environ.setdefault("PRICING_CATALOG_ENABLED", "0")
 os.environ.setdefault("PRICING_REGISTRY_ENABLED", "0")
-os.environ.setdefault("PRICING_ENGINE_ENABLED", "0")
 os.environ.setdefault("ANALYTICS_JOURNAL_DIR", tempfile.mkdtemp(prefix="analytics-journal-test-"))
 
 import pytest  # noqa: E402

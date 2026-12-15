@@ -67,40 +67,53 @@ llm_model_aliases   alias → model (bill a new model id at an existing price)
 
 ## Prices
 
-Prices are never fetched per request. In order of precedence:
+Prices are never fetched on a chat request: a call's cost is an in-memory lookup
+(about 0.04 ms). All prices live in one table, `llm_model_prices`, per model and
+**provider**. In order of precedence:
 
-1. **manual**: contract/negotiated rates added by an admin through the API
-   (`llm_model_prices`, `source = manual`). Always wins.
-2. **Price engine**: [`genai-prices`](https://github.com/pydantic/genai-prices)
-   (MIT, maintained by Pydantic), pinned in `requirements.txt`. It has:
-   - dated price history (each call is priced at the rate in effect at its
-     timestamp, e.g. Gemini 2.5 Pro's 1 Dec 2026 reroute pricing);
-   - long-context tiers, where the whole prompt is billed at the higher rate above 200k tokens;
-   - cache read and write rates, flex, priority and batch tiers;
-   - model-id matching per provider: Google, OpenAI, Anthropic, AWS Bedrock
-     (including regional ids), Azure and more.
+1. **manual**: rates added by an admin through the API, e.g. contract rates or a
+   correction. Always wins.
+2. **catalog**: Google's official list prices, read automatically from the
+   [Cloud Billing Catalog API](https://cloud.google.com/billing/docs/how-to/get-pricing-information-api)
+   by a background thread (`app/analytics/price_catalog.py`). It runs shortly after
+   startup, then every `PRICING_REFRESH_HOURS` (default 12). When a price differs
+   from the last one stored, it is inserted as a new dated version and a
+   `Google changed the ... price` warning is logged.
+3. **seed**: bundled defaults (`app/analytics/default_model_prices.json`), so a server
+   without Billing API access still prices every call.
 
-   Its data ships inside the package, so it works offline. With
-   `PRICING_ENGINE_REFRESH_HOURS` > 0 it refreshes from `genai-prices.pydantic.dev`
-   in the background; a failed refresh keeps the data already loaded.
-3. **seed / catalog**: offline fallback only. The seed file is
-   `app/analytics/default_model_prices.json`. The catalog is the Google Cloud
-   Billing Catalog, off by default.
+Price versions are insert-only and effective-dated. A call is costed at the price
+in effect at its own timestamp, so a price change never rewrites past costs. Each
+call row also stores the rates and source used (`manual`, `catalog`, `seed`), so
+any cost can be explained later.
 
-Each call stores the exact rates used and their source
-(`manual`, `genai-prices@0.3.0`, `seed`, …), so any cost can be explained later.
+Model names are matched exactly, then via aliases, then with version decorations
+stripped (`-001`, `-2024-08-06`, `@20240620`, Bedrock `us.anthropic.…-v1:0`).
+Sibling models (`gemini-2.5-flash-lite` vs `gemini-2.5-flash`) never match each
+other, so nothing is guessed.
 
-Model names are matched exactly, then via aliases, then with version
-decorations stripped (`-001`, `-2024-08-06`, `@20240620`, Bedrock
-`us.anthropic.…-v1:0`). Sibling models (`gemini-2.5-flash-lite` vs
-`gemini-2.5-flash`) never match each other: nothing is guessed.
+Every worker reloads the table every `PRICING_RELOAD_SECONDS` (default 60), so a
+price added on any worker, or by the catalog sync, applies everywhere without a
+restart.
 
-Every worker reloads the manual/seed table every `PRICING_RELOAD_SECONDS`
-(default 60), so a price added on one worker applies everywhere without a restart.
+### Automatic updates: setup
 
-**Upgrading genai-prices:** bump the pin in `requirements.txt` and redeploy. Calls
-already priced keep their cost. To apply corrected prices to past calls, use
-`POST /analytics/pricing/reprice` with `force` and a model/date range.
+Needed once per environment:
+
+1. In the GCP project, enable the **Cloud Billing API** (`cloudbilling.googleapis.com`).
+2. Give the app credentials for it, either:
+   - an API key restricted to the Cloud Billing API, in `PRICING_CATALOG_API_KEY`; or
+   - Application Default Credentials, for example the VM's service account.
+   Catalog prices are public list prices, so no billing-account role is needed.
+3. Allow outbound HTTPS to `cloudbilling.googleapis.com`.
+
+The Vertex express-mode key used for chat (`GOOGLE_API_KEY`) is usually restricted
+to Vertex AI and will be refused, so use a separate key.
+
+Check `GET /analytics/pricing/status` → `catalog.last_success_at` and
+`catalog.last_error`. Without access, the app logs one warning ("prices will not
+update automatically"), keeps using the seed and manual prices, and retries every
+`PRICING_REFRESH_HOURS`.
 
 ## Vertex AI vs the Gemini Developer API
 
@@ -108,19 +121,19 @@ Google bills the same Gemini model name on two separate price lists. This chatbo
 calls **Vertex AI**: `DirectGenAIChat` always uses `vertexai=True`, and gemini-2.5
 models always use that client. Calls are recorded with provider `google_vertex`.
 
-- **Gemini Developer API (`google`).** Priced by genai-prices. From 2026-12-01 it
-  reroutes gemini-2.5-pro to Gemini 3.8 Flash ($0.75/$3.75) and gemini-2.5-flash to
-  Gemini 3.5 Flash-Lite, and bills at those models' rates. The 3.8 Flash rates double
-  on 2027-01-01.
-- **Vertex AI (`google_vertex`).** Has its own price list and lifecycle; the Developer
-  API's reroute pricing does not apply. genai-prices has no Vertex data, so Vertex
-  calls are never priced by it. They are priced from the stored price book:
-  - seed: gemini-2.5-pro $1.25 / $0.125 cached / $10, rising above 200k prompt
-    tokens to $2.50 / $0.25 / $15
-  - seed: gemini-2.5-flash $0.30 / $0.03 / $2.50
-  - any manual `google_vertex` price added later, which wins over the seed
-  - if a model has no `google_vertex` price, the model's other stored prices are
-    used, and the dashboard shows which provider's price it used
+- **Gemini Developer API (`google`).** From 2026-12-01 it reroutes gemini-2.5-pro to
+  Gemini 3.8 Flash ($0.75/$3.75) and gemini-2.5-flash to Gemini 3.5 Flash-Lite, and
+  bills at those models' rates. The 3.8 Flash rates double on 2027-01-01. These
+  dated prices are in the seed.
+- **Vertex AI (`google_vertex`).** Has its own price list and lifecycle, and the
+  Developer API's reroute pricing does not apply. Prices come from the Vertex AI
+  billing service in the catalog (`PRICING_CATALOG_SERVICES=Vertex AI`) and, until
+  that runs, from the seed:
+  - gemini-2.5-pro $1.25 / $0.125 cached / $10, rising above 200k prompt tokens to
+    $2.50 / $0.25 / $15
+  - gemini-2.5-flash $0.30 / $0.03 / $2.50
+- If a model has no `google_vertex` price, its other stored prices are used, and
+  the call's stored price shows which provider's price that was.
 
 **Check before relying on the numbers.** Compare the seed's Vertex prices with the
 Vertex AI pricing page or the GCP billing report. Google's model-versions page lists
@@ -134,8 +147,12 @@ request error.
 
 ### When Google changes a price
 
-Add a new dated version. Nothing is edited and there is no redeploy: every worker
-reloads the price book within `PRICING_RELOAD_SECONDS`.
+With automatic updates set up, nothing is needed: the next catalog read stores the
+new price, effective from that moment, within `PRICING_REFRESH_HOURS`.
+
+Without catalog access, or to record a change in advance with its exact date, add
+a dated version. Nothing is edited and there is no redeploy: every worker reloads
+the price book within `PRICING_RELOAD_SECONDS`.
 
     curl -X POST "$API/api/chatbot/analytics/pricing/models" \
       -H "Authorization: Bearer $ADMIN_TOKEN" -H "Content-Type: application/json" \
@@ -155,8 +172,7 @@ reloads the price book within `PRICING_RELOAD_SECONDS`.
 
 Chat is never affected. The call is stored with its tokens and `priced = 0`
 (cost $0), and the dashboard lists it under *unpriced models*. As soon as a
-price exists (a genai-prices data refresh, a new package version, a manual price
-or an alias), every worker reprices those calls with the price in effect at
+price exists (a catalog read, a manual price or an alias), every worker reprices those calls with the price in effect at
 their call time, and step and turn totals are updated.
 
 ## API
@@ -172,8 +188,8 @@ in `ANALYTICS_ADMIN_EMAILS` (403 otherwise; disabled when empty).
 | `GET  /analytics/cost/kpis` | adds **Avg Cost / Conversation** (per user + session) |
 | `GET  /analytics/cost/model-mix` | rows now include `provider`, `requested_models`, `unpriced_calls`, `tokens_in/out`, `current_price` |
 | `GET  /analytics/conversations/{turn_id}` | each step now lists its `calls` with models, tokens, cost breakdown and rates |
-| `GET  /analytics/pricing/status` | adds `engine` (genai-prices version, data timestamp, refresh status), `unpriced_calls`, `unpriced_models`, `aliases` |
-| `GET  /analytics/pricing/models` | every priced model (current rate, versions, usage) + unpriced models |
+| `GET  /analytics/pricing/status` | adds `catalog` (automatic updates: enabled, last success, last error, last price stored), `unpriced_calls`, `unpriced_models`, `aliases` |
+| `GET  /analytics/pricing/models` | one row per model and provider (current rate, versions, usage) + unpriced models |
 | `GET  /analytics/pricing/models/{model}/history` | all price versions of a model |
 | `POST /analytics/pricing/models` | *admin*: add a price version (reprices waiting calls) |
 | `PUT  /analytics/pricing/aliases/{alias}` | *admin*: bill `alias` at `model`'s price |
@@ -185,9 +201,9 @@ All existing response fields are unchanged; new fields are additive.
 ## Runbook
 
 **Switching models** (e.g. `GEMINI_FAST_MODEL=gemini-3-flash-preview`, or moving to OpenAI / Bedrock):
-change the config and redeploy. Nothing else is needed for any model genai-prices
-knows. Only if it shows up under `GET /analytics/pricing/status → unpriced_models`
-(a brand-new model the database does not have yet), add its price, or wait for the next data refresh:
+change the config and redeploy. Gemini models on the configured billing services
+are priced by the catalog sync. Only if a model shows up under
+`GET /analytics/pricing/status → unpriced_models`, add its price:
 
 ```bash
 curl -X POST "$API/api/chatbot/analytics/pricing/models" \
@@ -195,8 +211,9 @@ curl -X POST "$API/api/chatbot/analytics/pricing/models" \
   -d '{"model":"gemini-3-flash-preview","provider":"google","input_per_million":0.5,"cached_input_per_million":0.05,"output_per_million":3.0,"effective_from":"2026-12-01"}'
 ```
 
-**Provider rerouted a retired model**: nothing to do; the answering model is
-priced by the engine. Otherwise add one (above), or alias it to an equally-priced model:
+**Provider rerouted a retired model**: the answering model is priced if it has a
+price (catalog, seed or manual). Otherwise add one (above), or alias it to an
+equally priced model:
 
 ```bash
 curl -X PUT "$API/api/chatbot/analytics/pricing/aliases/gemini-flash-next" \
@@ -212,9 +229,8 @@ then `POST /analytics/pricing/reprice` with `{"model": "...", "start_date": "...
 inside a tracked step (or attach `build_usage_callback(model, provider=...)` to
 a LangChain model). The response parser picks up usage and the answering model.
 
-**Network:** the price refresh needs outbound HTTPS to `genai-prices.pydantic.dev`.
-Without it, set `PRICING_ENGINE_REFRESH_HOURS=0` to use the bundled data, and
-upgrade the package from time to time.
+**Network:** automatic price updates need outbound HTTPS to
+`cloudbilling.googleapis.com`. Chat never depends on it.
 
 **Exact invoice amounts:** costs here are list prices × tokens. Discounts,
 credits and free tiers appear only in the Google Cloud Billing export (BigQuery).

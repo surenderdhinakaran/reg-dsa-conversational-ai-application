@@ -1,26 +1,24 @@
-"""Optional source of Gemini list prices: Google's Cloud Billing Catalog API.
+"""Automatic price updates: Google's official list prices from the Cloud Billing Catalog API.
 
-This is one of three price sources (see ``price_registry.py``). Prices it finds
-are stored as ``catalog`` versions in ``llm_model_prices`` (only when they
-changed), so a VM without Billing API access simply keeps using seed and
-manual prices instead of showing $0.
+The catalog (``cloudbilling.googleapis.com``) is the price list Google bills from,
+per billing service. "Vertex AI" prices are stored as provider ``google_vertex``,
+"Gemini API" prices as provider ``google``; the same model name has different
+prices on the two.
 
 How it works:
-- ``fetch_catalog_prices`` lists the billing services, picks the ones named in
-  ``PRICING_CATALOG_SERVICES`` (default "Gemini API" and "Vertex AI"), pages
-  through their SKUs and turns the Gemini text-token SKUs into ``ModelPrice``
-  entries (input, cached input, output, and long-context variants).
-- ``PriceRefresher`` runs that fetch on a daemon thread: once at startup, then
-  every ``PRICING_REFRESH_HOURS``. A failed fetch keeps the prices already in
-  memory and retries after 1, 2, 4 ... minutes, capped at 1 hour. After every
-  successful fetch it reprices analytics steps recorded while no price was
-  known (``app/analytics/repricing.py``).
+- ``fetch_catalog_prices`` finds the configured services (``PRICING_CATALOG_SERVICES``,
+  default "Vertex AI"), pages through their SKUs and turns the Gemini text-token SKUs
+  ("Gemini 2.5 Pro Text Input - Predictions", "... Text Input (Long) - Predictions",
+  output and cached-input SKUs) into one ``ModelPrice`` per model.
+- ``PriceRefresher`` runs it on a daemon thread: shortly after startup, then every
+  ``PRICING_REFRESH_HOURS``. Only prices that changed are stored, as new dated
+  ``catalog`` versions (``price_registry.record_catalog_prices``); every worker then
+  reloads the price book and calls that had no price are repriced.
+- A failed fetch keeps the prices already in use. Missing credentials are logged once
+  and retried only at the normal interval, not in a tight loop.
 
-Prices are never fetched on a chat request and never written to disk.
-
-SKU matching reads the SKU description, which Google may reword. A model whose
-SKUs stop matching simply becomes unpriced (logged, visible at
-``/analytics/pricing/status``) instead of getting a guessed price.
+Nothing here runs on a chat request. SKU matching reads SKU descriptions; a model whose
+SKUs stop matching keeps its last stored price (seed, catalog or manual).
 """
 
 from __future__ import annotations
@@ -61,10 +59,35 @@ _OUTPUT_RE = re.compile(r"\b(output|thinking)\b", re.IGNORECASE)
 _TOKEN_UNITS = {"count", "token", "tokens", "1"}
 
 HttpGet = Callable[[str, Mapping[str, str]], Mapping[str, Any]]
+# [(model, price)] from fetch_catalog_prices; a {model: price} mapping is accepted too.
+CatalogPrices = Iterable[tuple[str, ModelPrice]] | Mapping[str, ModelPrice]
+
+
+def _pairs(prices: CatalogPrices) -> list[tuple[str, ModelPrice]]:
+    return list(prices.items()) if isinstance(prices, Mapping) else list(prices)
 
 
 class CatalogError(RuntimeError):
     """The catalog could not be read or held no usable Gemini prices."""
+
+    # True when retrying soon cannot help (no credentials, API disabled, key refused).
+    permanent: bool = False
+
+
+class CatalogAccessError(CatalogError):
+    permanent = True
+
+
+VERTEX_SERVICE_ID = "C7E2-9256-1C43"  # Cloud Billing service id of Vertex AI
+_VERTEX_NAME_RE = re.compile(r"vertex|agent platform", re.IGNORECASE)
+
+
+def provider_for_service(service: Mapping[str, Any]) -> str:
+    """google_vertex for the Vertex AI billing service, google for the Gemini API."""
+    name = str(service.get("displayName") or "")
+    if service.get("serviceId") == VERTEX_SERVICE_ID or _VERTEX_NAME_RE.search(name):
+        return "google_vertex"
+    return "google"
 
 
 # --------------------------------------------------------------------------- HTTP
@@ -77,7 +100,8 @@ def _default_http_get(url: str, headers: Mapping[str, str]) -> Mapping[str, Any]
             return json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", "replace")[:300]
-        raise CatalogError(f"Catalog API HTTP {exc.code}: {body}") from exc
+        error = CatalogAccessError if exc.code in (400, 401, 403) else CatalogError
+        raise error(f"Catalog API HTTP {exc.code}: {body}") from exc
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         raise CatalogError(f"Catalog API unreachable: {exc}") from exc
 
@@ -94,7 +118,7 @@ def _auth(api_key: str | None) -> tuple[dict[str, str], dict[str, str]]:
         credentials.refresh(google.auth.transport.requests.Request())
         return {}, {"Authorization": f"Bearer {credentials.token}"}
     except Exception as exc:  # no ADC on this machine
-        raise CatalogError(
+        raise CatalogAccessError(
             "No PRICING_CATALOG_API_KEY and no Google Application Default Credentials; "
             f"cannot read the Cloud Billing Catalog ({type(exc).__name__})"
         ) from exc
@@ -211,35 +235,55 @@ def build_model_prices(skus: Iterable[SkuPrice]) -> dict[str, ModelPrice]:
     return prices
 
 
+def _wanted(service: Mapping[str, Any], wanted: list[str]) -> int | None:
+    """Position of ``service`` in the configured list (by display name or id), else None."""
+    name = str(service.get("displayName") or "").strip().lower()
+    service_id = str(service.get("serviceId") or "").strip().lower()
+    for index, entry in enumerate(wanted):
+        if entry in (name, service_id, f"services/{service_id}"):
+            return index
+        if entry == "vertex ai" and provider_for_service(service) == "google_vertex" and (
+            service_id == VERTEX_SERVICE_ID.lower() or "vertex ai" in name
+        ):
+            return index  # the service was renamed but is still Vertex AI
+    return None
+
+
 def fetch_catalog_prices(
     *,
     api_key: str | None,
     service_names: Iterable[str],
     http_get: HttpGet = _default_http_get,
     base_url: str = CATALOG_BASE_URL,
-) -> tuple[dict[str, ModelPrice], str]:
-    """Read the catalog and return (prices, source description). Raises CatalogError."""
+) -> tuple[list[tuple[str, ModelPrice]], str]:
+    """Read the catalog: ([(model, price with provider set)], source description). Raises CatalogError."""
     params, headers = _auth(api_key)
     wanted = [name.strip().lower() for name in service_names if name and name.strip()]
-    services = {
-        str(s.get("displayName") or "").strip().lower(): s
-        for s in _paged(http_get, f"{base_url}/services", params, headers, "services")
-    }
-    chosen = [(name, services[name]) for name in wanted if name in services]
+    services = list(_paged(http_get, f"{base_url}/services", params, headers, "services"))
+    chosen = sorted(
+        ((pos, s) for s in services if (pos := _wanted(s, wanted)) is not None), key=lambda item: item[0]
+    )
     if not chosen:
-        raise CatalogError(f"None of the billing services {wanted} were found in the catalog")
-    skus: list[SkuPrice] = []
-    for _, service in chosen:  # configured order = priority when SKUs overlap
+        nearby = sorted(
+            str(s.get("displayName")) for s in services
+            if re.search(r"vertex|gemini|agent platform", str(s.get("displayName") or ""), re.IGNORECASE)
+        )
+        raise CatalogError(f"None of the billing services {wanted} were found; similar services: {nearby}")
+    result: list[tuple[str, ModelPrice]] = []
+    for _, service in chosen:
+        provider = provider_for_service(service)
+        skus: list[SkuPrice] = []
         url = f"{base_url}/{service['name']}/skus"
         for raw in _paged(http_get, url, dict(params, currencyCode="USD"), headers, "skus"):
             parsed = parse_sku(raw)
             if parsed is not None:
                 skus.append(parsed)
-    prices = build_model_prices(skus)
-    if not prices:
+        for model, price in build_model_prices(skus).items():
+            result.append((model, replace(price, provider=provider, source="catalog")))
+    if not result:
         raise CatalogError("Catalog returned no usable Gemini text-token prices")
-    source = "Cloud Billing Catalog: " + ", ".join(s.get("displayName") or n for n, s in chosen)
-    return prices, source
+    source = "Cloud Billing Catalog: " + ", ".join(str(s.get("displayName") or s.get("name")) for _, s in chosen)
+    return result, source
 
 
 # --------------------------------------------------------------------------- refresher
@@ -251,20 +295,23 @@ class PriceRefresher:
     def __init__(
         self,
         *,
-        fetch: Callable[[], tuple[dict[str, ModelPrice], str]],
+        fetch: Callable[[], tuple[CatalogPrices, str]],
         refresh_seconds: float = 24 * 3600,
         initial_retry_seconds: float = 60,
         max_retry_seconds: float = 3600,
         on_success: Callable[[], None] | None = None,
-        on_prices: Callable[[dict[str, ModelPrice], str], None] | None = None,
+        on_prices: Callable[[CatalogPrices, str], None] | None = None,
     ) -> None:
         self._fetch = fetch
         self._refresh_seconds = refresh_seconds
         self._initial_retry = initial_retry_seconds
         self._max_retry = max_retry_seconds
         self._on_success = on_success
-        self._on_prices = on_prices or (lambda prices, source: install_prices(prices, source=source))
+        self._on_prices = on_prices or (lambda prices, source: install_prices(dict(_pairs(prices)), source=source))
         self._stop = threading.Event()
+        self._access_warned = False
+        # True when the last failure cannot be fixed by retrying soon (credentials / access).
+        self.last_failure_permanent = False
         self._thread: threading.Thread | None = None
 
     def start(self) -> None:
@@ -281,9 +328,22 @@ class PriceRefresher:
             prices, source = self._fetch()
         except Exception as exc:
             message = f"{type(exc).__name__}: {exc}"
-            logger.warning("Pricing: refresh failed, keeping previous prices: %s", message)
+            self.last_failure_permanent = bool(getattr(exc, "permanent", False))
+            if self.last_failure_permanent and self._access_warned:
+                logger.debug("Pricing: catalog still not accessible: %s", message)
+            elif self.last_failure_permanent:
+                self._access_warned = True
+                logger.warning(
+                    "Pricing: cannot read Google's price catalog, so prices will not update automatically; "
+                    "stored (seed/manual) prices stay in use. Retrying every %.0f h. %s",
+                    self._refresh_seconds / 3600, message,
+                )
+            else:
+                logger.warning("Pricing: refresh failed, keeping previous prices: %s", message)
             note_refresh_attempt(error=message, next_refresh_at=None)
             return False
+        self.last_failure_permanent = False
+        self._access_warned = False
         try:
             self._on_prices(prices, source)
         except Exception as exc:
@@ -305,6 +365,8 @@ class PriceRefresher:
             if self.refresh_once():
                 retry = self._initial_retry
                 wait = self._refresh_seconds
+            elif self.last_failure_permanent:
+                wait = self._refresh_seconds  # retrying sooner cannot fix missing access
             else:
                 wait = retry
                 retry = min(retry * 2, self._max_retry)
@@ -328,33 +390,32 @@ def start_default_refresher() -> PriceRefresher | None:
             from .price_registry import default_sync, record_catalog_prices
 
             if not settings.pricing_catalog_enabled:
-                logger.info("Pricing: catalog refresh disabled (PRICING_CATALOG_ENABLED=0); using seed/manual prices")
+                logger.info("Pricing: automatic price updates off (PRICING_CATALOG_ENABLED=0); using stored prices")
                 return None
 
-            def fetch() -> tuple[dict[str, ModelPrice], str]:
+            def fetch() -> tuple[CatalogPrices, str]:
                 return fetch_catalog_prices(
                     api_key=settings.pricing_catalog_api_key or None,
                     service_names=settings.pricing_catalog_services,
                 )
 
-            def store(prices: dict[str, ModelPrice], source: str) -> None:
-                prices = {m: replace(p, provider=p.provider or "google") for m, p in prices.items()}
+            def store(prices: CatalogPrices, source: str) -> None:
                 if settings.pricing_registry_enabled:
-                    record_catalog_prices(settings.chat_history_db, prices)
-                    sync = default_sync()
-                    if sync is not None:
-                        sync.sync_once(force=True)
+                    if record_catalog_prices(settings.chat_history_db, _pairs(prices)):
+                        sync = default_sync()
+                        if sync is not None:
+                            sync.sync_once(force=True)  # reload now and reprice unpriced calls
                 else:
-                    install_prices(prices, source=source)
+                    install_prices(dict(_pairs(prices)), source=source)
 
             _refresher = PriceRefresher(
                 fetch=fetch,
-                refresh_seconds=settings.pricing_refresh_hours * 3600,
+                refresh_seconds=max(1.0, settings.pricing_refresh_hours) * 3600,
                 on_prices=store,
             )
             _refresher.start()
         except Exception:
-            logger.exception("Pricing: refresher could not start; costs stay unpriced")
+            logger.exception("Pricing: catalog refresher could not start; stored prices stay in use")
             return None
         return _refresher
 

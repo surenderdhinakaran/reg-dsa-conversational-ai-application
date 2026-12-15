@@ -20,7 +20,7 @@ import json
 import logging
 import sqlite3
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -321,21 +321,32 @@ def delete_alias(db_path: str, alias: str) -> bool:
         conn.close()
 
 
-def record_catalog_prices(db_path: str, prices: Mapping[str, ModelPrice]) -> int:
-    """Store catalog prices that differ from the latest catalog price of each model."""
+def record_catalog_prices(
+    db_path: str, prices: Mapping[str, ModelPrice] | Iterable[tuple[str, ModelPrice]]
+) -> int:
+    """Store catalog prices that differ from the latest catalog price of the same model and provider.
+
+    Each change becomes a new version effective now, so calls made before it keep the
+    price they were billed at. Several workers may run this at once: the check and the
+    insert share one write transaction, so a change is stored once.
+    """
+    items = list(prices.items()) if isinstance(prices, Mapping) else list(prices)
     conn = _connect(db_path)
     added = 0
     try:
+        conn.execute("BEGIN IMMEDIATE")
         now = _now_iso()
-        for model, p in prices.items():
+        for model, p in items:
             name = normalize_model_name(model)
+            provider = (p.provider or infer_provider(name)).strip().lower()
             latest = conn.execute(
-                "SELECT * FROM llm_model_prices WHERE model = ? AND source = ? ORDER BY effective_from DESC LIMIT 1",
-                (name, SOURCE_CATALOG),
+                "SELECT * FROM llm_model_prices WHERE model = ? AND provider = ? AND source = ? "
+                "ORDER BY effective_from DESC LIMIT 1",
+                (name, provider, SOURCE_CATALOG),
             ).fetchone()
             candidate = PriceInput(
                 model=name,
-                provider=p.provider or infer_provider(name),
+                provider=provider,
                 input_per_million=p.input_uncached,
                 cached_input_per_million=p.input_cached,
                 output_per_million=p.output,
@@ -351,10 +362,27 @@ def record_catalog_prices(db_path: str, prices: Mapping[str, ModelPrice]) -> int
                 continue
             if _insert(conn, _validate(candidate), source=SOURCE_CATALOG, created_by="catalog", ignore=True):
                 added += 1
+                if latest is None:
+                    logger.info(
+                        "Pricing: official %s price for %s stored: input %s, cached %s, output %s per 1M",
+                        provider, name, candidate.input_per_million, candidate.cached_input_per_million,
+                        candidate.output_per_million,
+                    )
+                else:
+                    logger.warning(
+                        "Pricing: Google changed the %s price of %s: input %s -> %s, cached %s -> %s, "
+                        "output %s -> %s per 1M (effective %s)",
+                        provider, name, latest["input_per_million"], candidate.input_per_million,
+                        latest["cached_input_per_million"], candidate.cached_input_per_million,
+                        latest["output_per_million"], candidate.output_per_million, now,
+                    )
+        conn.execute("COMMIT")
+    except Exception:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
     finally:
         conn.close()
-    if added:
-        logger.info("Pricing: stored %d new catalog price versions", added)
     return added
 
 

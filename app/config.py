@@ -173,12 +173,6 @@ class Settings:
     # Delete analytics turns older than this many days. 0 keeps everything.
     analytics_retention_days: int = int(_get_env("ANALYTICS_RETENTION_DAYS", "0"))
 
-    # Price engine: the maintained genai-prices database (dated history, tiers, all major
-    # providers). Consulted after manual prices. Its data ships with the package; it is
-    # refreshed from genai-prices.pydantic.dev every N hours (0 = bundled data only).
-    pricing_engine_enabled: bool = _get_bool("PRICING_ENGINE_ENABLED", True)
-    pricing_engine_refresh_hours: float = float(_get_env("PRICING_ENGINE_REFRESH_HOURS") or "24")
-
     # Model price registry (llm_model_prices table): manual prices + seed/catalog fallbacks.
     # Every worker reloads it this often, so prices added through the API apply without a restart.
     pricing_registry_enabled: bool = _get_bool("PRICING_REGISTRY_ENABLED", True)
@@ -197,16 +191,19 @@ class Settings:
         default_factory=lambda: [e.lower() for e in _get_env_list("ANALYTICS_ADMIN_EMAILS")]
     )
 
-    # Optional: Gemini list prices from Google's Cloud Billing Catalog API, stored as 'catalog' prices.
-    # Off by default: the price engine covers Gemini without Billing API credentials.
-    pricing_catalog_enabled: bool = _get_bool("PRICING_CATALOG_ENABLED", False)
-    # API key with the Cloud Billing API enabled. Empty = Application Default Credentials.
+    # Automatic price updates: Google's official list prices from the Cloud Billing Catalog
+    # API, read in the background and stored as a new dated 'catalog' price only when a price
+    # changes. Without credentials it logs once and the seed/manual prices stay in use.
+    pricing_catalog_enabled: bool = _get_bool("PRICING_CATALOG_ENABLED", True)
+    # API key allowed to call the Cloud Billing API (cloudbilling.googleapis.com).
+    # Empty = Application Default Credentials (e.g. the VM's service account).
     pricing_catalog_api_key: str = _get_env("PRICING_CATALOG_API_KEY", "")
-    # Billing services to read, in priority order (catalog display names).
+    # Billing services to read (display name or service id). "Vertex AI" prices are stored
+    # as provider google_vertex, "Gemini API" prices as provider google.
     pricing_catalog_services: list[str] = field(
-        default_factory=lambda: _get_env_list("PRICING_CATALOG_SERVICES") or ["Gemini API", "Vertex AI"]
+        default_factory=lambda: _get_env_list("PRICING_CATALOG_SERVICES") or ["Vertex AI"]
     )
-    pricing_refresh_hours: float = float(_get_env("PRICING_REFRESH_HOURS", "24"))
+    pricing_refresh_hours: float = float(_get_env("PRICING_REFRESH_HOURS") or "12")
 
     # Azure AD (Entra ID) sign-in verification for /auth/login. When tenant and
     # client id are set, a posted id_token is verified against Microsoft's keys.

@@ -1,9 +1,9 @@
 {
   "_comment": [
-    "Offline FALLBACK list prices, USD per 1M tokens, loaded into llm_model_prices with source='seed'.",
-    "Normal pricing comes from the genai-prices engine (app/analytics/price_engine.py); seed rows are used",
-    "only when the engine is disabled or does not know a model. A 'manual' price added through",
-    "POST /api/chatbot/analytics/pricing/models always wins over both.",
+    "Default list prices, USD per 1M tokens, loaded into llm_model_prices with source='seed'.",
+    "Google's official prices read automatically from the Cloud Billing Catalog ('catalog') override",
+    "these when available, and a 'manual' price added through POST /api/chatbot/analytics/pricing/models",
+    "always wins. Provider google_vertex = Vertex AI prices, google = Gemini Developer API prices.",
     "Rows are insert-only, keyed by (model, provider, source, effective_from): to change a price, add an entry with a",
     "later effective_from instead of editing the number, so past costs stay as billed."
   ],

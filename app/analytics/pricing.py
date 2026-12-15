@@ -2,13 +2,17 @@
 
 Prices are USD per 1M tokens. Where a price comes from, in order:
 
-1. A ``manual`` price in the ``llm_model_prices`` table (contract / negotiated
-   rates added through the API) always wins.
-2. The price engine (``app/analytics/price_engine.py``, backed by the
-   maintained ``genai-prices`` database): dated price history, long-context
-   tiers, cache rates and service tiers for Google, OpenAI, Anthropic, AWS
-   Bedrock, Azure and more. Installed at startup via ``set_external_pricer``.
-3. Any other stored price (``catalog`` / ``seed``) as an offline fallback.
+1. ``manual``: a price added through the admin API (contract / negotiated rates,
+   or a correction). Always wins.
+2. ``catalog``: Google's official list price, read daily from the Cloud Billing
+   Catalog API (``app/analytics/price_catalog.py``) and stored as a new dated
+   version whenever it changes.
+3. ``seed``: the bundled defaults in ``default_model_prices.json``, so a server
+   without Billing API access still prices calls.
+
+All three live in the ``llm_model_prices`` table, per provider: the same model
+name can be billed differently on Vertex AI (``google_vertex``) and the Gemini
+Developer API (``google``).
 
 The table is held in a process-wide in-memory price book that every worker
 reloads on a short interval (``app/analytics/price_registry.py``), so a price
@@ -39,7 +43,7 @@ from __future__ import annotations
 import logging
 import re
 import threading
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
@@ -371,25 +375,6 @@ def resolve_price(
     return None, None
 
 
-# (model, usage, at ISO, provider, price context, candidate names) -> priced CostResult or None
-ExternalPricer = Callable[
-    [str, TokenUsage, str, "str | None", "Mapping[str, str] | None", "list[str]"], "CostResult | None"
-]
-_external_pricer: ExternalPricer | None = None
-_external_status: Callable[[], dict[str, Any]] | None = None
-
-
-def set_external_pricer(
-    pricer: ExternalPricer | None, status: Callable[[], dict[str, Any]] | None = None
-) -> None:
-    """Install (or remove) the price engine consulted after manual prices."""
-    global _external_pricer, _external_status
-    _external_pricer = pricer
-    _external_status = status if pricer is not None else None
-    with _warn_lock:
-        _warned_models.clear()
-
-
 def lookup_names(model: str | None) -> list[str]:
     """Candidate names for ``model``, each followed by its alias target if it has one."""
     with _book.lock:
@@ -429,20 +414,13 @@ def calculate_cost(
     provider: str | None = None,
     context: Mapping[str, str] | None = None,
 ) -> CostResult:
-    """Cost of one call: manual price, else the price engine, else any stored price."""
+    """Cost of one call from the price in effect at ``at`` for ``provider``.
+
+    In-memory lookup only (no I/O), so it is safe on the chat path. ``context``
+    (e.g. service tier) is accepted for callers but list prices are standard-tier.
+    """
     when = to_utc_iso(at) if at is not None else _now_iso()
     key, price = resolve_price(model, when, provider=provider)
-    if price is not None and source_rank(price.source) >= _SOURCE_RANK[SOURCE_MANUAL]:
-        return _book_cost(key, price, usage)
-    pricer = _external_pricer
-    if pricer is not None and model:
-        try:
-            external = pricer(model, usage, when, provider, context, lookup_names(model))
-        except Exception:
-            logger.debug("Pricing: price engine failed for %s", model, exc_info=True)
-            external = None
-        if external is not None and external.priced:
-            return external
     if price is None:
         if model and usage.total:
             with _warn_lock:
@@ -496,6 +474,5 @@ def price_status() -> dict[str, Any]:
             "next_refresh_at": _book.next_refresh_at,
             "last_error": _book.last_error,
             "aliases": dict(sorted(_book.aliases.items())),
-            "engine": _external_status() if _external_status is not None else None,
             "models": [price_to_dict(name, p) for name, p in sorted(prices.items())],
         }

@@ -108,9 +108,7 @@ def reprice_calls(
     Returns ``{"calls": n, "steps": n, "turns": n}`` updated.
     """
     result = {"calls": 0, "steps": 0, "turns": 0}
-    from . import pricing
-
-    if not has_prices() and pricing._external_pricer is None:
+    if not has_prices():
         return result
     try:
         conn = sqlite3.connect(db_path, timeout=30, isolation_level=None)

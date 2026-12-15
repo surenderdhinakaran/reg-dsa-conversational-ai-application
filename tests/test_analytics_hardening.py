@@ -94,7 +94,8 @@ def test_fetch_catalog_pages_services_and_skus():
         return {"skus": CATALOG_SKUS[:3], "nextPageToken": "p2"}
 
     prices, source = price_catalog.fetch_catalog_prices(api_key="k", service_names=["Gemini API"], http_get=http_get)
-    assert "gemini-2.5-pro" in prices and source == "Cloud Billing Catalog: Gemini API"
+    assert "gemini-2.5-pro" in dict(prices) and source == "Cloud Billing Catalog: Gemini API"
+    assert {p.provider for _, p in prices} == {"google"}
     assert any("services/AAA/skus" in u and "currencyCode=USD" in u and "key=k" in u for u in calls)
     assert not any("services/BBB" in u for u in calls)
 

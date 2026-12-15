@@ -118,7 +118,7 @@ def is_priced(model: str | None) -> bool:
 
 
 def current_price(model: str | None, provider: str | None = None) -> schemas.PriceRates | None:
-    """The base price in effect now for ``model`` (manual > price engine > stored), or None."""
+    """The base price in effect now for ``model`` on ``provider`` (manual > catalog > seed), or None."""
     key, price = effective_price(model, provider=provider)
     if price is None:
         return None

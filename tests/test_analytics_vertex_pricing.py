@@ -1,0 +1,279 @@
+"""Vertex AI pricing and automatic price updates from Google's Cloud Billing Catalog.
+
+The chatbot calls gemini-2.5 models through Vertex AI, which bills on its own price
+list (provider ``google_vertex``), separate from the Gemini Developer API (``google``).
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import sqlite3
+from types import SimpleNamespace
+
+import pytest
+
+from app.analytics import price_catalog, price_registry, pricing
+from app.analytics.price_registry import PriceInput, add_price, record_catalog_prices
+from app.analytics.pricing import ModelPrice, TokenUsage, calculate_cost
+from app.analytics.providers import normalize_service_tier, read_response
+from app.analytics.repricing import reprice_calls
+from app.analytics.store import ensure_analytics_schema, write_turn
+from app.analytics.tracker import TurnTelemetryTracker, _current_step, record_llm_response
+
+DEC = "2026-12-10T00:00:00+00:00"
+JAN = "2027-01-05T00:00:00+00:00"
+SMALL = TokenUsage(input_uncached=100_000, output_answer=100_000)  # under the 200k tier
+VERTEX = "google_vertex"
+
+
+@pytest.fixture(autouse=True)
+def _empty_book():
+    pricing.clear_prices()
+    yield
+    pricing.clear_prices()
+
+
+@pytest.fixture
+def db_path(tmp_path):
+    path = str(tmp_path / "analytics.db")
+    ensure_analytics_schema(path, seed_file=None)
+    return path
+
+
+@pytest.fixture
+def seeded(tmp_path):
+    path = str(tmp_path / "seeded.db")
+    ensure_analytics_schema(path)  # bundled default_model_prices.json
+    price_registry.load_price_book(path)
+    return path
+
+
+def _rows(db_path, sql, params=()):
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    try:
+        return [dict(r) for r in conn.execute(sql, params)]
+    finally:
+        conn.close()
+
+
+# --------------------------------------------------------------------------- Vertex vs Gemini API prices
+
+
+def test_vertex_calls_use_vertex_prices_not_the_gemini_api_reroute(seeded):
+    """The Gemini API bills gemini-2.5-pro at 3.8 Flash rates from 1 Dec 2026; Vertex AI does not."""
+    vertex = calculate_cost("gemini-2.5-pro", SMALL, DEC, provider=VERTEX)
+    api = calculate_cost("gemini-2.5-pro", SMALL, DEC, provider="google")
+    assert vertex.cost_usd == pytest.approx(0.125 + 1.0)
+    assert (vertex.price.provider, vertex.price.source) == (VERTEX, "seed")
+    assert api.cost_usd == pytest.approx(0.075 + 0.375) and api.price.provider == "google"
+    assert calculate_cost("gemini-2.5-pro", SMALL, JAN, provider=VERTEX).cost_usd == pytest.approx(1.125)
+    flash = calculate_cost("gemini-2.5-flash", TokenUsage(input_uncached=1_000_000, output_answer=1_000_000), DEC,
+                           provider=VERTEX)
+    assert flash.cost_usd == pytest.approx(0.30 + 2.50)
+
+
+def test_vertex_long_context_uses_vertex_tier(seeded):
+    usage = TokenUsage(input_uncached=250_000, output_answer=1_000)
+    expected = (250_000 * 2.5 + 1_000 * 15.0) / 1_000_000
+    assert calculate_cost("gemini-2.5-pro", usage, DEC, provider=VERTEX).cost_usd == pytest.approx(expected)
+
+
+def test_seed_keeps_both_platforms_prices_for_the_same_model(seeded):
+    providers = {r["provider"] for r in _rows(seeded, "SELECT provider FROM llm_model_prices WHERE model = 'gemini-2.5-pro'")}
+    assert providers == {"google", VERTEX}
+
+
+def test_a_dated_price_change_applies_from_its_date_only(db_path):
+    """How a Google price change is applied by hand: a new dated version; past calls keep their price."""
+    base = dict(model="gemini-2.5-pro", provider=VERTEX, cached_input_per_million=0.125)
+    add_price(db_path, PriceInput(input_per_million=1.25, output_per_million=10.0, effective_from="2025-06-17", **base))
+    add_price(db_path, PriceInput(input_per_million=2.0, output_per_million=12.0, effective_from="2027-02-01", **base))
+    price_registry.load_price_book(db_path)
+    assert calculate_cost("gemini-2.5-pro", SMALL, JAN, provider=VERTEX).cost_usd == pytest.approx(1.125)
+    assert calculate_cost("gemini-2.5-pro", SMALL, "2027-02-02T00:00:00+00:00", provider=VERTEX).cost_usd == pytest.approx(1.4)
+
+
+def test_vertex_call_without_a_vertex_price_falls_back_to_the_models_other_price(db_path):
+    add_price(db_path, PriceInput(model="gemini-3.8-flash", provider="google", input_per_million=0.75,
+                                  cached_input_per_million=0.075, output_per_million=3.75, effective_from="2026-01-01"))
+    price_registry.load_price_book(db_path)
+    result = calculate_cost("gemini-3.8-flash", SMALL, DEC, provider=VERTEX)
+    assert result.priced and result.price.provider == "google"  # visible in the stored price snapshot
+
+
+# --------------------------------------------------------------------------- automatic updates (catalog)
+
+
+def _sku(description, nanos, factor=1):
+    return {
+        "description": description,
+        "pricingInfo": [{"pricingExpression": {
+            "baseUnit": "count", "baseUnitConversionFactor": factor,
+            "tieredRates": [{"startUsageAmount": 0, "unitPrice": {"currencyCode": "USD", "units": "0", "nanos": nanos}}],
+        }}],
+    }
+
+
+VERTEX_SKUS = [  # descriptions as the Vertex AI billing service names them
+    _sku("Gemini 2.5 Pro Text Input - Predictions", 1250),
+    _sku("Gemini 2.5 Pro Text Input (Long) - Predictions", 2500),
+    _sku("Gemini 2.5 Pro Text Output - Predictions", 10000),
+    _sku("Gemini 2.5 Pro Text Output (Long) - Predictions", 15000),
+    _sku("Gemini 2.5 Pro Cached Text Input - Predictions", 125),
+    _sku("Gemini 2.5 Pro Text Input - Batch Predictions", 625),  # batch: ignored
+    _sku("Gemini 2.5 Flash Text Input - Predictions", 300),
+    _sku("Gemini 2.5 Flash Text Output - Predictions", 2500),
+    _sku("Gemini 2.5 Flash Cached Text Input - Predictions", 30),
+    _sku("Gemini 2.5 Flash Image Output - Predictions", 30000),  # not text: ignored
+]
+
+
+def _catalog(services, skus_by_service):
+    calls = []
+
+    def http_get(url, headers):
+        calls.append(url)
+        if "/services?" in url:
+            return {"services": services}
+        for name, skus in skus_by_service.items():
+            if f"{name}/skus" in url:
+                return {"skus": skus}
+        return {"skus": []}
+
+    return http_get, calls
+
+
+def test_vertex_service_prices_are_stored_as_google_vertex():
+    http_get, calls = _catalog(
+        [{"name": "services/C7E2-9256-1C43", "serviceId": "C7E2-9256-1C43", "displayName": "Vertex AI"},
+         {"name": "services/AEFD-7695-64FA", "serviceId": "AEFD-7695-64FA", "displayName": "Gemini API"}],
+        {"services/C7E2-9256-1C43": VERTEX_SKUS},
+    )
+    prices, source = price_catalog.fetch_catalog_prices(api_key="k", service_names=["Vertex AI"], http_get=http_get)
+    by_model = dict(prices)
+    assert source == "Cloud Billing Catalog: Vertex AI"
+    pro = by_model["gemini-2.5-pro"]
+    assert pro.provider == VERTEX and pro.source == "catalog"
+    assert (pro.input_uncached, pro.input_cached, pro.output) == pytest.approx((1.25, 0.125, 10.0))
+    assert (pro.long_input_uncached, pro.long_output) == pytest.approx((2.5, 15.0))
+    assert dict(prices)["gemini-2.5-flash"].input_cached == pytest.approx(0.03)
+    assert not any("AEFD-7695-64FA/skus" in u for u in calls)  # Gemini API not requested
+
+
+def test_renamed_vertex_service_is_still_found_by_id():
+    http_get, _ = _catalog(
+        [{"name": "services/C7E2-9256-1C43", "serviceId": "C7E2-9256-1C43", "displayName": "Gemini Enterprise Agent Platform"}],
+        {"services/C7E2-9256-1C43": VERTEX_SKUS},
+    )
+    prices, _ = price_catalog.fetch_catalog_prices(api_key="k", service_names=["Vertex AI"], http_get=http_get)
+    assert {p.provider for _, p in prices} == {VERTEX}
+
+
+def test_catalog_change_is_stored_once_as_a_new_version_and_logged(db_path, caplog):
+    first = [("gemini-2.5-pro", ModelPrice(1.25, 0.125, 10.0, provider=VERTEX))]
+    assert record_catalog_prices(db_path, first) == 1
+    assert record_catalog_prices(db_path, first) == 0  # unchanged: nothing stored
+    with caplog.at_level(logging.WARNING, logger="app.analytics.price_registry"):
+        assert record_catalog_prices(db_path, [("gemini-2.5-pro", ModelPrice(1.5, 0.15, 12.0, provider=VERTEX))]) == 1
+    assert "Google changed the google_vertex price of gemini-2.5-pro" in caplog.text
+    rows = _rows(db_path, "SELECT provider, output_per_million FROM llm_model_prices WHERE source='catalog' ORDER BY price_id")
+    assert rows == [{"provider": VERTEX, "output_per_million": 10.0}, {"provider": VERTEX, "output_per_million": 12.0}]
+    # The same model on the Gemini API is tracked separately.
+    assert record_catalog_prices(db_path, [("gemini-2.5-pro", ModelPrice(0.75, 0.075, 3.75, provider="google"))]) == 1
+
+
+def test_catalog_price_overrides_seed_and_manual_overrides_catalog(seeded):
+    record_catalog_prices(seeded, [("gemini-2.5-pro", ModelPrice(1.5, 0.15, 12.0, provider=VERTEX))])
+    price_registry.load_price_book(seeded)
+    now = calculate_cost("gemini-2.5-pro", SMALL, provider=VERTEX)
+    assert now.price.source == "catalog" and now.cost_usd == pytest.approx(0.15 + 1.2)
+    assert calculate_cost("gemini-2.5-pro", SMALL, DEC, provider=VERTEX).price.source == "seed"  # before the change
+    add_price(seeded, PriceInput(model="gemini-2.5-pro", provider=VERTEX, input_per_million=1.0,
+                                 cached_input_per_million=0.1, output_per_million=8.0, effective_from="2026-01-01"))
+    price_registry.load_price_book(seeded)
+    assert calculate_cost("gemini-2.5-pro", SMALL, provider=VERTEX).price.source == "manual"
+
+
+def test_missing_credentials_warn_once_and_wait_the_full_interval(caplog):
+    def fetch():
+        raise price_catalog.CatalogAccessError("Catalog API HTTP 403: API not enabled")
+
+    refresher = price_catalog.PriceRefresher(fetch=fetch, refresh_seconds=3600)
+    with caplog.at_level(logging.DEBUG, logger="app.analytics.price_catalog"):
+        assert refresher.refresh_once() is False
+        assert refresher.refresh_once() is False
+    assert refresher.last_failure_permanent
+    assert caplog.text.count("prices will not update automatically") == 1
+
+
+def test_http_auth_errors_are_permanent():
+    assert price_catalog.CatalogAccessError.permanent and not price_catalog.CatalogError.permanent
+
+
+# --------------------------------------------------------------------------- what a call records
+
+
+class _Sink:
+    def submit(self, turn, steps):
+        self.turn, self.steps = turn, steps
+
+
+def _genai(prompt, answer, model_version=None, traffic_type=None, tool_use=0):
+    return SimpleNamespace(
+        model_version=model_version,
+        usage_metadata=SimpleNamespace(
+            prompt_token_count=prompt, cached_content_token_count=0, thoughts_token_count=0,
+            candidates_token_count=answer, tool_use_prompt_token_count=tool_use, traffic_type=traffic_type,
+        ),
+    )
+
+
+def _turn(*responses, requested="gemini-2.5-pro"):
+    sink = _Sink()
+    tracker = TurnTelemetryTracker(question="q", writer=sink)
+    step = tracker.start_step("generate_sql")
+    token = _current_step.set(step)
+    for response in responses:
+        record_llm_response(requested, response, 0.2, provider=VERTEX)
+    _current_step.reset(token)
+    tracker.end_step(step, result={})
+    tracker.finish({})
+    return sink.turn, sink.steps
+
+
+def test_vertex_call_records_provider_price_and_cost(seeded):
+    _, steps = _turn(_genai(100_000, 1_000, model_version="gemini-2.5-pro", traffic_type="ON_DEMAND"))
+    call = json.loads(steps[0]["step_detail_json"])["llm_calls"][0]
+    assert call["provider"] == VERTEX and call["priced"] is True and call["rerouted"] is False
+    assert call["cost_usd"] == pytest.approx((100_000 * 1.25 + 1_000 * 10.0) / 1e6)
+
+
+def test_provisioned_throughput_calls_cost_nothing_and_are_not_repriced(seeded, db_path):
+    turn, steps = _turn(_genai(1_000_000, 1_000_000, model_version="gemini-2.5-pro", traffic_type="PROVISIONED_THROUGHPUT"))
+    call = json.loads(steps[0]["step_detail_json"])["llm_calls"][0]
+    assert call["service_tier"] == "provisioned" and call["priced"] is True and call["cost_usd"] == 0
+    write_turn(db_path, turn, steps)
+    assert reprice_calls(db_path, force=True, model="gemini-2.5-pro")["calls"] == 0
+
+
+def test_gemini_tool_use_tokens_count_as_input():
+    info = read_response(_genai(100, 5, model_version="gemini-2.5-flash", traffic_type="ON_DEMAND", tool_use=40))
+    assert info.usage.input_uncached == 140 and info.service_tier == "standard"
+
+
+@pytest.mark.parametrize(
+    "service_tier, traffic_type, expected",
+    [
+        (None, "ON_DEMAND_FLEX", "flex"),
+        ("standard", "PROVISIONED_THROUGHPUT", "provisioned"),
+        ("priority", None, "priority"),
+        ("default", None, "standard"),
+        ("auto", None, None),
+        (None, "ON_DEMAND", "standard"),
+        (None, None, None),
+    ],
+)
+def test_normalize_service_tier(service_tier, traffic_type, expected):
+    assert normalize_service_tier(service_tier, traffic_type) == expected

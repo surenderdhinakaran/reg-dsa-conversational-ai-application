@@ -21,4 +21,3 @@ xgboost>=2.1.1
 defusedxml>=0.7.1
 # Transitive dependency; floor set to a version without known vulnerabilities.
 zipp>=3.19.1
-genai-prices==0.3.0
