@@ -23,8 +23,11 @@ if not logging.getLogger().handlers:
 
 logger = logging.getLogger(__name__)
 
-from .analytics import price_catalog, price_registry
-from .analytics.store import close_default_writer, ensure_analytics_schema, get_default_writer, set_turn_rating
+from .analytics.pricing import catalog as price_catalog
+from .analytics.pricing import sync as price_sync
+from .analytics.schema import ensure_analytics_schema
+from .analytics.store import set_turn_rating
+from .analytics.writer import close_default_writer, get_default_writer
 from .azure_ad import AzureTokenError, verify_id_token
 from .auth import create_access_token, get_current_user, get_current_user_for_refresh, lookup_user
 from . import chat_jobs
@@ -117,7 +120,7 @@ async def _lifespan(_app: FastAPI):
     # Load model prices from the registry table now (seed + catalog + manual), so
     # the first chat is priced, then keep every worker in sync with it. The catalog
     # refresher reads Google's official prices in the background (never on a chat).
-    price_registry.start_default_sync()
+    price_sync.start_default_sync()
     price_catalog.start_default_refresher()
     if settings.auth_require_azure_token and not (settings.azure_ad_tenant_id and settings.azure_ad_client_id):
         logger.error("AUTH_REQUIRE_AZURE_TOKEN is set but AZURE_AD_TENANT_ID / AZURE_AD_CLIENT_ID are not; logins will fail")
@@ -128,7 +131,7 @@ async def _lifespan(_app: FastAPI):
         )
     yield
     price_catalog.stop_default_refresher()
-    price_registry.stop_default_sync()
+    price_sync.stop_default_sync()
     # Graceful shutdown (deploy or gunicorn worker recycle): write what is queued.
     close_default_writer(timeout=5.0)
 

@@ -21,14 +21,55 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+from contextlib import closing
+from dataclasses import dataclass
 from typing import Any
 
-from .pricing import TokenUsage, has_prices
-from .tracker import PROVISIONED, cost_for_call
+from ..db import connect, transaction
+from .book import PROVISIONED, CostResult, TokenUsage, calculate_cost, cost_for_call, has_prices
 
 logger = logging.getLogger(__name__)
 
 _BATCH = 500
+_EPSILON = 1e-15
+
+_UPDATE_CALL = (
+    "UPDATE chatbot_llm_call_analytics SET cost_usd = ?, input_cost_usd = ?, cached_input_cost_usd = ?, "
+    "cache_write_cost_usd = ?, output_cost_usd = ?, priced = 1, price_id = ?, price_source = ?, "
+    "input_per_million = ?, cached_input_per_million = ?, output_per_million = ? "
+    "WHERE call_id = ? AND priced = ?"
+)
+_UPDATE_TURN_TOTAL = (
+    "UPDATE chatbot_turn_analytics SET total_cost_usd = "
+    "(SELECT COALESCE(SUM(cost_usd), 0) FROM chatbot_step_analytics s "
+    " WHERE s.turn_id = chatbot_turn_analytics.turn_id) WHERE turn_id = ?"
+)
+
+
+@dataclass(frozen=True)
+class _CallUpdate:
+    call_id: str
+    step_id: str
+    was_priced: int
+    cost: CostResult
+
+    def params(self) -> tuple[Any, ...]:
+        snap = self.cost.price_snapshot() or {}
+        c = self.cost
+        return (
+            c.cost_usd,
+            c.input_cost_usd,
+            c.cached_input_cost_usd,
+            c.cache_write_cost_usd,
+            c.output_cost_usd,
+            snap.get("price_id"),
+            snap.get("source"),
+            snap.get("input_per_million"),
+            snap.get("cached_input_per_million"),
+            snap.get("output_per_million"),
+            self.call_id,
+            self.was_priced,
+        )
 
 
 def _usage(row: sqlite3.Row) -> TokenUsage:
@@ -49,8 +90,7 @@ def _patch_step(conn: sqlite3.Connection, step_id: str) -> str | None:
     if step is None:
         return None
     calls = {
-        r["call_id"]: r
-        for r in conn.execute("SELECT * FROM chatbot_llm_call_analytics WHERE step_id = ?", (step_id,))
+        r["call_id"]: r for r in conn.execute("SELECT * FROM chatbot_llm_call_analytics WHERE step_id = ?", (step_id,))
     }
     by_order = {r["call_order"]: r for r in calls.values()}
     try:
@@ -110,97 +150,82 @@ def reprice_calls(
     result = {"calls": 0, "steps": 0, "turns": 0}
     if not has_prices():
         return result
+    where, params = _call_filter(model=model, start=start, end=end, force=force)
     try:
-        conn = sqlite3.connect(db_path, timeout=30, isolation_level=None)
+        conn = connect(db_path, rows=True)
     except sqlite3.Error:
         logger.exception("Repricing: cannot open %s", db_path)
         return result
-    conn.row_factory = sqlite3.Row
-    where = ["status = 'success'", f"COALESCE(service_tier, '') != '{PROVISIONED}'"]
-    params: dict[str, Any] = {}
-    if not force:
-        where.append("priced = 0")
-    if model:
-        where.append("billed_model = :model")
-        params["model"] = model.strip()
-    if start:
-        where.append("created_at >= :start")
-        params["start"] = start
-    if end:
-        where.append("created_at <= :end")
-        params["end"] = end
     try:
-        conn.execute("PRAGMA busy_timeout=5000;")
-        last_id = ""
-        while True:
-            rows = conn.execute(
-                f"SELECT * FROM chatbot_llm_call_analytics WHERE {' AND '.join(where)} AND call_id > :last "
-                "ORDER BY call_id LIMIT :limit",
-                {**params, "last": last_id, "limit": _BATCH},
-            ).fetchall()
-            if not rows:
-                break
-            last_id = rows[-1]["call_id"]
-            updates = []
-            for row in rows:
-                cost = cost_for_call(
-                    row["billed_model"], _usage(row), row["created_at"], row["provider"], row["service_tier"]
-                )
-                if not cost.priced:
-                    continue
-                snap = cost.price_snapshot() or {}
-                if force and row["priced"] and row["price_source"] == snap.get("source") \
-                        and abs((row["cost_usd"] or 0.0) - cost.cost_usd) < 1e-15:
-                    continue  # unchanged
-                updates.append((
-                    cost.cost_usd, cost.input_cost_usd, cost.cached_input_cost_usd, cost.cache_write_cost_usd,
-                    cost.output_cost_usd, snap.get("price_id"), snap.get("source"), snap.get("input_per_million"),
-                    snap.get("cached_input_per_million"), snap.get("output_per_million"),
-                    row["call_id"], row["priced"],
-                ))
-            if not updates:
-                continue
-            conn.execute("BEGIN IMMEDIATE")
-            try:
-                steps: set[str] = set()
-                for values in updates:
-                    cursor = conn.execute(
-                        "UPDATE chatbot_llm_call_analytics SET cost_usd = ?, input_cost_usd = ?, cached_input_cost_usd = ?, "
-                        "cache_write_cost_usd = ?, output_cost_usd = ?, priced = 1, price_id = ?, price_source = ?, "
-                        "input_per_million = ?, cached_input_per_million = ?, output_per_million = ? "
-                        "WHERE call_id = ? AND priced = ?",
-                        values,
-                    )
-                    if cursor.rowcount:
-                        result["calls"] += 1
-                        step_id = conn.execute(
-                            "SELECT step_id FROM chatbot_llm_call_analytics WHERE call_id = ?", (values[10],)
-                        ).fetchone()[0]
-                        steps.add(step_id)
-                turns = {t for t in (_patch_step(conn, s) for s in steps) if t}
-                conn.executemany(
-                    "UPDATE chatbot_turn_analytics SET total_cost_usd = "
-                    "(SELECT COALESCE(SUM(cost_usd), 0) FROM chatbot_step_analytics s "
-                    " WHERE s.turn_id = chatbot_turn_analytics.turn_id) WHERE turn_id = ?",
-                    [(t,) for t in turns],
-                )
-                conn.execute("COMMIT")
-                result["steps"] += len(steps)
-                result["turns"] += len(turns)
-            except Exception:
-                conn.execute("ROLLBACK")
-                raise
+        with closing(conn):
+            for rows in _batches(conn, where, params):
+                updates = [u for row in rows if (u := _repriced(row, force)) is not None]
+                if updates:
+                    _apply(conn, updates, result)
     except sqlite3.OperationalError as exc:
         if "no such table" in str(exc) or "no such column" in str(exc):
             return result  # schema not created yet; nothing to reprice
         logger.exception("Repricing failed after %d calls", result["calls"])
     except Exception:
         logger.exception("Repricing failed after %d calls", result["calls"])
-    finally:
-        conn.close()
     if result["calls"]:
         logger.info("Repricing: priced %(calls)d calls in %(steps)d steps / %(turns)d turns", result)
     return result
+
+
+def _call_filter(*, model: str | None, start: str | None, end: str | None, force: bool) -> tuple[str, dict[str, Any]]:
+    clauses = ["status = 'success'", f"COALESCE(service_tier, '') != '{PROVISIONED}'"]
+    params: dict[str, Any] = {}
+    if not force:
+        clauses.append("priced = 0")
+    if model:
+        clauses.append("billed_model = :model")
+        params["model"] = model.strip()
+    if start:
+        clauses.append("created_at >= :start")
+        params["start"] = start
+    if end:
+        clauses.append("created_at <= :end")
+        params["end"] = end
+    return " AND ".join(clauses), params
+
+
+def _batches(conn: sqlite3.Connection, where: str, params: dict[str, Any]):
+    """Matching call rows in call_id order, ``_BATCH`` at a time (keyset pagination)."""
+    sql = f"SELECT * FROM chatbot_llm_call_analytics WHERE {where} AND call_id > :last ORDER BY call_id LIMIT :limit"
+    last_id = ""
+    while rows := conn.execute(sql, {**params, "last": last_id, "limit": _BATCH}).fetchall():
+        last_id = rows[-1]["call_id"]
+        yield rows
+
+
+def _repriced(row: sqlite3.Row, force: bool) -> _CallUpdate | None:
+    """The new cost of one call, or None when it still has no price or (forced) did not change."""
+    cost = cost_for_call(row["billed_model"], _usage(row), row["created_at"], row["provider"], row["service_tier"])
+    if not cost.priced:
+        return None
+    if force and row["priced"]:
+        unchanged_source = row["price_source"] == (cost.price_snapshot() or {}).get("source")
+        if unchanged_source and abs((row["cost_usd"] or 0.0) - cost.cost_usd) < _EPSILON:
+            return None
+    return _CallUpdate(call_id=row["call_id"], step_id=row["step_id"], was_priced=row["priced"], cost=cost)
+
+
+def _apply(conn: sqlite3.Connection, updates: list[_CallUpdate], result: dict[str, int]) -> None:
+    """Write new call costs, then roll them up into their steps and turns, in one transaction.
+
+    The ``priced = ?`` guard re-checks each call inside the transaction, so a call
+    another worker already repriced is skipped.
+    """
+    with transaction(conn):
+        written = [u for u in updates if conn.execute(_UPDATE_CALL, u.params()).rowcount]
+        calls = len(written)
+        steps = {u.step_id for u in written}
+        turns = {t for t in (_patch_step(conn, s) for s in steps) if t}
+        conn.executemany(_UPDATE_TURN_TOTAL, [(t,) for t in turns])
+    result["calls"] += calls
+    result["steps"] += len(steps)
+    result["turns"] += len(turns)
 
 
 def reprice_unpriced_calls(db_path: str) -> int:
@@ -213,30 +238,13 @@ def reprice_unpriced_steps(db_path: str) -> int:
     return reprice_calls(db_path)["steps"]
 
 
-def count_unpriced_steps(conn: sqlite3.Connection) -> int:
-    try:
-        return int(conn.execute("SELECT COUNT(*) FROM chatbot_step_analytics WHERE priced = 0").fetchone()[0])
-    except sqlite3.Error:
-        return 0
-
-
-def unpriced_models(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-    """Models with calls still waiting for a price, most calls first."""
+def unpriced_models_now_resolvable(conn: sqlite3.Connection) -> list[str]:
+    """Billed models of unpriced calls that the current price book can now price."""
     try:
         rows = conn.execute(
-            "SELECT billed_model, provider, COUNT(*) AS calls, "
-            "SUM(input_tokens_uncached + input_tokens_cached + input_tokens_cache_write) AS tokens_in, "
-            "SUM(output_tokens_thinking + output_tokens_answer) AS tokens_out, "
-            "MIN(created_at) AS first_seen, MAX(created_at) AS last_seen "
-            "FROM chatbot_llm_call_analytics WHERE priced = 0 AND status = 'success' "
-            "GROUP BY billed_model, provider ORDER BY calls DESC"
+            "SELECT DISTINCT billed_model, provider FROM chatbot_llm_call_analytics "
+            "WHERE priced = 0 AND status = 'success'"
         ).fetchall()
-    except sqlite3.Error:
+    except sqlite3.OperationalError:
         return []
-    return [
-        {
-            "model": r[0], "provider": r[1], "calls": r[2], "tokens_in": r[3] or 0, "tokens_out": r[4] or 0,
-            "first_seen": r[5], "last_seen": r[6],
-        }
-        for r in rows
-    ]
+    return [r[0] for r in rows if r[0] and calculate_cost(r[0], TokenUsage(input_uncached=1), provider=r[1]).priced]

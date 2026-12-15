@@ -16,7 +16,7 @@ os.environ.setdefault("ANALYTICS_JOURNAL_DIR", tempfile.mkdtemp(prefix="analytic
 
 import pytest  # noqa: E402
 
-from app.analytics import pricing  # noqa: E402
+from app.analytics.pricing import book as pricing  # noqa: E402
 
 TEST_PRICES = {
     "gemini-2.5-flash": pricing.ModelPrice(input_uncached=0.075, input_cached=0.01875, output=0.30),

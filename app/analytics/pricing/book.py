@@ -5,7 +5,7 @@ Prices are USD per 1M tokens. Where a price comes from, in order:
 1. ``manual``: a price added through the admin API (contract / negotiated rates,
    or a correction). Always wins.
 2. ``catalog``: Google's official list price, read daily from the Cloud Billing
-   Catalog API (``app/analytics/price_catalog.py``) and stored as a new dated
+   Catalog API (``catalog.py``) and stored as a new dated
    version whenever it changes.
 3. ``seed``: the bundled defaults in ``default_model_prices.json``, so a server
    without Billing API access still prices calls.
@@ -15,7 +15,7 @@ name can be billed differently on Vertex AI (``google_vertex``) and the Gemini
 Developer API (``google``).
 
 The table is held in a process-wide in-memory price book that every worker
-reloads on a short interval (``app/analytics/price_registry.py``), so a price
+reloads on a short interval (``sync.py``), so a price
 added through the API reaches all workers without a restart.
 
 Price versions
@@ -34,7 +34,7 @@ Model names
     (``gemini-2.5-flash-lite`` vs ``gemini-2.5-flash``) never match each other.
 
 A model with no price is reported as unpriced (cost 0.0, ``priced=False``)
-rather than guessed; ``app/analytics/repricing.py`` fills those costs in as
+rather than guessed; ``repricing.py`` fills those costs in as
 soon as a price exists.
 """
 
@@ -47,6 +47,8 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
+
+from ..db import utc_now_iso
 
 logger = logging.getLogger(__name__)
 
@@ -184,10 +186,6 @@ _warned_models: set[str] = set()
 _warn_lock = threading.Lock()
 
 
-def _now_iso() -> str:
-    return datetime.now(UTC).isoformat()
-
-
 def to_utc_iso(value: str | datetime | None) -> str | None:
     """Normalize a date or timestamp to a comparable ISO-8601 UTC string."""
     if value is None or value == "":
@@ -209,12 +207,12 @@ _PATH_PREFIX_RE = re.compile(r"^.*/")
 _REGION_PREFIX_RE = re.compile(r"^(us|eu|apac|global|us-gov|ca|jp|au)\.")
 _VENDOR_PREFIX_RE = re.compile(r"^(anthropic|amazon|meta|mistral|cohere|ai21|deepseek|qwen|openai|writer|google)\.")
 _VERSION_SUFFIX_RES = (
-    re.compile(r"@[\w.-]+$"),            # claude-3-5-sonnet@20240620 (Vertex)
-    re.compile(r":\d+$"),                # Bedrock ...-v1:0
-    re.compile(r"-v\d+$"),               # Bedrock ...-v1
+    re.compile(r"@[\w.-]+$"),  # claude-3-5-sonnet@20240620 (Vertex)
+    re.compile(r":\d+$"),  # Bedrock ...-v1:0
+    re.compile(r"-v\d+$"),  # Bedrock ...-v1
     re.compile(r"-\d{4}-\d{2}-\d{2}$"),  # gpt-4o-2024-08-06
-    re.compile(r"-\d{8}$"),              # claude-3-5-sonnet-20240620
-    re.compile(r"-\d{3}$"),              # gemini-2.5-flash-001
+    re.compile(r"-\d{8}$"),  # claude-3-5-sonnet-20240620
+    re.compile(r"-\d{3}$"),  # gemini-2.5-flash-001
 )
 
 
@@ -253,10 +251,8 @@ def _group(prices: Iterable[tuple[str, ModelPrice]]) -> dict[str, list[ModelPric
     versions: dict[str, list[ModelPrice]] = {}
     for model, price in prices:
         key = normalize_model_name(model)
-        if not key:
-            continue
-        price = replace(price, effective_from=to_utc_iso(price.effective_from))
-        versions.setdefault(key, []).append(price)
+        if key:
+            versions.setdefault(key, []).append(replace(price, effective_from=to_utc_iso(price.effective_from)))
     return versions
 
 
@@ -265,7 +261,7 @@ def _install(versions: dict[str, list[ModelPrice]], aliases: Mapping[str, str], 
         _book.versions = versions
         _book.aliases = {normalize_model_name(a): normalize_model_name(m) for a, m in aliases.items() if a and m}
         _book.source = source
-        _book.fetched_at = _now_iso()
+        _book.fetched_at = utc_now_iso()
         _book.last_error = None
     with _warn_lock:
         _warned_models.clear()
@@ -287,8 +283,9 @@ def install_price_versions(
     """Replace the whole book with dated price versions (from the registry table)."""
     versions = _group(prices)
     _install(versions, aliases or {}, source)
-    logger.debug("Pricing: loaded %d models (%d versions) from %s",
-                 len(versions), sum(len(v) for v in versions.values()), source)
+    logger.debug(
+        "Pricing: loaded %d models (%d versions) from %s", len(versions), sum(len(v) for v in versions.values()), source
+    )
 
 
 def clear_prices() -> None:
@@ -303,7 +300,7 @@ def clear_prices() -> None:
 def note_refresh_attempt(*, error: str | None, next_refresh_at: str | None, catalog_ok: bool = False) -> None:
     """Record the outcome of a catalog refresh attempt for the status endpoint."""
     with _book.lock:
-        _book.last_attempt_at = _now_iso()
+        _book.last_attempt_at = utc_now_iso()
         if next_refresh_at is not None:
             _book.next_refresh_at = next_refresh_at
         if error is not None:
@@ -325,7 +322,7 @@ def _pick(versions: list[ModelPrice], at: str | None) -> ModelPrice | None:
 
 def current_prices() -> dict[str, ModelPrice]:
     """The price each model has right now."""
-    now = _now_iso()
+    now = utc_now_iso()
     with _book.lock:
         versions = dict(_book.versions)
     return {model: price for model, vs in versions.items() if (price := _pick(vs, now)) is not None}
@@ -362,7 +359,7 @@ def resolve_price(
     candidates = model_name_candidates(model)
     if not candidates:
         return None, None
-    when = to_utc_iso(at) if at is not None else _now_iso()
+    when = to_utc_iso(at) if at is not None else utc_now_iso()
     with _book.lock:
         versions = _book.versions
         aliases = _book.aliases
@@ -419,7 +416,7 @@ def calculate_cost(
     In-memory lookup only (no I/O), so it is safe on the chat path. ``context``
     (e.g. service tier) is accepted for callers but list prices are standard-tier.
     """
-    when = to_utc_iso(at) if at is not None else _now_iso()
+    when = to_utc_iso(at) if at is not None else utc_now_iso()
     key, price = resolve_price(model, when, provider=provider)
     if price is None:
         if model and usage.total:
@@ -430,6 +427,27 @@ def calculate_cost(
                 logger.warning("Analytics: no list price for model=%s; recorded as unpriced until one is added", model)
         return CostResult(cost_usd=0.0, priced=False, price_key=None)
     return _book_cost(key, price, usage)
+
+
+PROVISIONED = "provisioned"
+
+
+def cost_for_call(
+    billed_model: str | None,
+    usage: TokenUsage,
+    at: str | None,
+    provider: str | None,
+    service_tier: str | None,
+) -> CostResult:
+    """Cost of a recorded call, honouring its billing tier.
+
+    Provisioned-throughput calls run on prepaid capacity and are not billed per
+    token, so they cost 0 here (marked ``provisioned_throughput``).
+    """
+    if service_tier == PROVISIONED:
+        return CostResult(cost_usd=0.0, priced=True, price_key=None, source="provisioned_throughput")
+    context = {"service_tier": service_tier} if service_tier else None
+    return calculate_cost(billed_model, usage, at, provider=provider, context=context)
 
 
 def effective_price(

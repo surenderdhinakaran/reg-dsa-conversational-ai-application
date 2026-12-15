@@ -12,12 +12,18 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.analytics import price_registry, pricing
-from app.analytics.price_registry import PriceInput, RegistrySync
-from app.analytics.pricing import ModelPrice, TokenUsage, calculate_cost, model_name_candidates, resolve_price
+from app.analytics.pricing import book as pricing
+from app.analytics.pricing import registry as price_registry
+from app.analytics.pricing import sync as price_sync
+from app.analytics.pricing.book import ModelPrice, TokenUsage, calculate_cost, model_name_candidates, resolve_price
+from app.analytics.pricing.registry import PriceInput
+from app.analytics.pricing.repricing import reprice_calls
+from app.analytics.pricing.sync import RegistrySync
 from app.analytics.providers import infer_provider, read_response
-from app.analytics.repricing import reprice_calls, unpriced_models
-from app.analytics.store import ensure_analytics_schema, write_turn
+from app.analytics.queries import AnalyticsQueries
+from app.analytics.queries.pricing import PricingRepository
+from app.analytics.schema import ensure_analytics_schema
+from app.analytics.store import write_turn
 from app.analytics.tracker import TurnTelemetryTracker, _current_step, model_was_rerouted, record_llm_response
 
 FLASH = "gemini-2.5-flash"
@@ -223,7 +229,7 @@ def test_unpriced_successor_is_stored_then_repriced_when_a_price_is_added(db_pat
     assert (call["requested_model"], call["response_model"], call["billed_model"]) == (FLASH, SUCCESSOR, SUCCESSOR)
     assert call["priced"] == 0 and call["cost_usd"] == 0
     conn = sqlite3.connect(db_path)
-    assert [m["model"] for m in unpriced_models(conn)] == [SUCCESSOR]
+    assert [m["model"] for m in PricingRepository(conn).unpriced_models()] == [SUCCESSOR]
     conn.close()
 
     pricing.install_prices({FLASH: ModelPrice(0.30, 0.03, 2.50), SUCCESSOR: ModelPrice(0.50, 0.05, 3.00)}, source="t")
@@ -354,7 +360,6 @@ def test_migration_backfills_call_rows_from_legacy_step_json(tmp_path):
 
 def _client(db_path, monkeypatch, *, email="admin@example.com", admins=("admin@example.com",)):
     from app import auth
-    from app.analytics.conversation_queries import ConversationRepository
     from app.routers import analytics as router
 
     monkeypatch.setattr(router, "settings", dataclasses.replace(router.settings, analytics_admin_emails=list(admins)))
@@ -362,13 +367,13 @@ def _client(db_path, monkeypatch, *, email="admin@example.com", admins=("admin@e
     def repository():
         conn = sqlite3.connect(db_path)
         try:
-            yield ConversationRepository(conn, 240)
+            yield AnalyticsQueries.on(conn, 240)
         finally:
             conn.close()
 
     app = FastAPI()
     app.include_router(router.router, prefix="/api/chatbot")
-    app.dependency_overrides[router.get_repository] = repository
+    app.dependency_overrides[router.get_queries] = repository
     app.dependency_overrides[router.get_db_path] = lambda: db_path
     app.dependency_overrides[auth.get_current_user] = lambda: {"email": email}
     return TestClient(app)
@@ -399,7 +404,7 @@ def test_admin_adds_price_and_dashboard_shows_routing(db_path, monkeypatch):
     status = client.get("/api/chatbot/analytics/pricing/status").json()
     assert status["unpriced_calls"] == 1 and status["unpriced_models"][0]["model"] == SUCCESSOR
 
-    monkeypatch.setattr(price_registry, "_sync", None)
+    monkeypatch.setattr(price_sync, "_sync", None)
     created = client.post("/api/chatbot/analytics/pricing/models", json=PRICE_BODY)
     assert created.status_code == 201, created.text
     assert created.json()["repriced_calls"] == 1
@@ -442,7 +447,7 @@ def test_force_reprice_needs_a_scope(db_path, monkeypatch):
 
 
 def test_alias_endpoint(db_path, monkeypatch):
-    monkeypatch.setattr(price_registry, "_sync", None)
+    monkeypatch.setattr(price_sync, "_sync", None)
     client = _client(db_path, monkeypatch)
     response = client.put(f"/api/chatbot/analytics/pricing/aliases/{SUCCESSOR}", json={"model": FLASH})
     assert response.status_code == 200 and response.json()["model"] == FLASH

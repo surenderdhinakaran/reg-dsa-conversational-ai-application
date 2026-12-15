@@ -43,6 +43,25 @@ tokens (`tool_use_prompt_token_count`) are counted as input.
 
 Code: `app/analytics/providers.py`.
 
+### Code layout
+
+| Module | Responsibility |
+| --- | --- |
+| `app/analytics/tracker.py` | Per-turn telemetry: times each graph step, records every LLM call and its cost |
+| `app/analytics/providers.py` | Reads tokens, answering model and tier from any provider's response |
+| `app/analytics/writer.py` | Background thread that copies finished turns into SQLite |
+| `app/analytics/journal.py` | Crash-safe per-process journal and recovery of journals left by dead workers |
+| `app/analytics/store.py` | Row writes: turn + steps + calls, ratings, retention |
+| `app/analytics/schema.py` | Tables, in-place migrations, backfill of call rows |
+| `app/analytics/db.py` | SQLite connection and transaction helpers |
+| `app/analytics/pricing/book.py` | In-memory price book and cost calculation (no I/O; chat path) |
+| `app/analytics/pricing/registry.py` | Versioned price and alias tables |
+| `app/analytics/pricing/sync.py` | Per-worker reload of the price book when the tables change |
+| `app/analytics/pricing/catalog.py` | Daily read of Google's official prices (Cloud Billing Catalog API) |
+| `app/analytics/pricing/repricing.py` | Fills in the cost of calls recorded before their model had a price |
+| `app/analytics/queries/` | Read-only dashboard queries: `overview`, `cost`, `conversations`, `pricing` |
+| `app/routers/analytics.py` | HTTP endpoints; no SQL of its own |
+
 ## Data model (SQLite, `CHAT_HISTORY_DB`)
 
 ```
@@ -77,11 +96,11 @@ Prices are never fetched on a chat request: a call's cost is an in-memory lookup
    correction. Always wins.
 2. **catalog**: Google's official list prices, read automatically from the
    [Cloud Billing Catalog API](https://cloud.google.com/billing/docs/how-to/get-pricing-information-api)
-   by a background thread (`app/analytics/price_catalog.py`). It runs shortly after
+   by a background thread (`app/analytics/pricing/catalog.py`). It runs shortly after
    startup, then every `PRICING_REFRESH_HOURS` (default 12). When a price differs
    from the last one stored, it is inserted as a new dated version and a
    `Google changed the ... price` warning is logged.
-3. **seed**: bundled defaults (`app/analytics/default_model_prices.json`), so a server
+3. **seed**: bundled defaults (`app/analytics/pricing/default_model_prices.json`), so a server
    without Billing API access still prices every call.
 
 Price versions are insert-only and effective-dated. A call is costed at the price
@@ -165,7 +184,7 @@ automatically"), keeps using the seed and manual prices, and retries every
 `PRICING_REFRESH_HOURS`. To skip automatic updates completely, set
 `PRICING_CATALOG_ENABLED=0`.
 
-**Bundled default prices** are in `app/analytics/default_model_prices.json`. They are
+**Bundled default prices** are in `app/analytics/pricing/default_model_prices.json`. They are
 inserted once into `llm_model_prices` with source `seed`. To change a default in
 code, add a new entry with a later `effective_from` rather than editing a number, so
 past costs stay as billed.

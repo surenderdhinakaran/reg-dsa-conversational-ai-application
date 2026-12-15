@@ -26,9 +26,11 @@ from fastapi.testclient import TestClient
 # _restore_reloaded_modules is an autouse fixture; importing it activates it here too.
 from test_api_routes import _load_api, _restore_reloaded_modules  # noqa: F401
 
-from app.analytics.conversation_queries import ConversationRepository, safe_csv_cell
-from app.analytics.queries import AnalyticsFilters
-from app.analytics.store import TURN_COLUMNS, ensure_analytics_schema, write_turn
+from app.analytics.queries import AnalyticsQueries
+from app.analytics.queries.base import AnalyticsFilters
+from app.analytics.queries.conversations import ConversationRepository, safe_csv_cell
+from app.analytics.schema import TURN_COLUMNS, ensure_analytics_schema
+from app.analytics.store import write_turn
 
 OFFSET = 240
 QUERY = {"start_date": "2026-10-01", "end_date": "2026-10-07"}
@@ -222,13 +224,13 @@ def _client(db_path) -> TestClient:
     def repository():
         conn = sqlite3.connect(db_path)
         try:
-            yield ConversationRepository(conn, OFFSET)
+            yield AnalyticsQueries.on(conn, OFFSET)
         finally:
             conn.close()
 
     app = FastAPI()
     app.include_router(analytics_router.router, prefix="/api/chatbot")
-    app.dependency_overrides[analytics_router.get_repository] = repository
+    app.dependency_overrides[analytics_router.get_queries] = repository
     app.dependency_overrides[analytics_router.get_db_path] = lambda: db_path
     app.dependency_overrides[auth.get_current_user] = lambda: {"email": "user@example.com"}
     return TestClient(app)

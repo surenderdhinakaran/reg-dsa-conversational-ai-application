@@ -178,12 +178,12 @@ class Settings:
     pricing_registry_enabled: bool = _get_bool("PRICING_REGISTRY_ENABLED", True)
     pricing_reload_seconds: float = float(_get_env("PRICING_RELOAD_SECONDS") or "60")
     # JSON file of default prices inserted (once) as source='seed'.
-    # Empty = the bundled app/analytics/default_model_prices.json; "none" = no seeding.
+    # Empty = the bundled app/analytics/pricing/default_model_prices.json; "none" = no seeding.
     pricing_seed_file: str = (
         ""
         if _get_env("PRICING_SEED_FILE").lower() in {"none", "off", "0", "false"}
         else _get_env("PRICING_SEED_FILE")
-        or str(Path(__file__).resolve().parent / "analytics" / "default_model_prices.json")
+        or str(Path(__file__).resolve().parent / "analytics" / "pricing" / "default_model_prices.json")
     )
     # Emails (comma separated, case-insensitive) allowed to add prices/aliases and trigger
     # repricing through /analytics/pricing/*. Empty = those write endpoints are disabled.

@@ -14,15 +14,11 @@ from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatGeneration, LLMResult
 from langgraph.graph import END, StateGraph
 
-from app.analytics import pricing
 from app.analytics import tracker as tracker_mod
-from app.analytics.pricing import TokenUsage, calculate_cost, resolve_price
-from app.analytics.store import (
-    STEP_COLUMNS,
-    TURN_COLUMNS,
-    AnalyticsWriter,
-    ensure_analytics_schema,
-)
+from app.analytics.pricing import book as pricing
+from app.analytics.pricing.book import TokenUsage, calculate_cost, resolve_price
+from app.analytics.providers import usage_from_genai, usage_from_langchain
+from app.analytics.schema import STEP_COLUMNS, TURN_COLUMNS, ensure_analytics_schema
 from app.analytics.tracker import (
     CONFIG_KEY,
     TurnTelemetryTracker,
@@ -30,9 +26,8 @@ from app.analytics.tracker import (
     record_llm_response,
     record_llm_usage,
     track_node,
-    usage_from_genai,
-    usage_from_langchain,
 )
+from app.analytics.writer import AnalyticsWriter
 
 
 def _genai_response(prompt: int, cached: int = 0, thoughts: int = 0, answer: int = 0) -> Any:
@@ -400,7 +395,7 @@ def test_pricing_failure_does_not_break_the_node(monkeypatch):
     def broken(*_args, **_kwargs):
         raise ValueError("pricing bug")
 
-    monkeypatch.setattr(tracker_mod, "calculate_cost", broken)
+    monkeypatch.setattr(pricing, "calculate_cost", broken)
     writer = _ListWriter()
     _, result = _run(_build_graph(), writer)
     assert result["answer"] == "MSG leads"

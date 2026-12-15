@@ -28,80 +28,28 @@ import calendar
 import json
 from dataclasses import dataclass, replace
 from datetime import date
-from typing import Any
 
-from . import schemas
-from .pricing import effective_price, price_to_dict
-from .queries import (
-    _SESSION_KEY,
+from .. import schemas
+from .base import (
+    FAILED,
+    SESSION_KEY,
+    SQL_REPAIRED_BADGE,
+    SUCCEEDED,
+    TOKENS,
     UNKNOWN_LABEL,
+    UNPRICED,
     AnalyticsFilters,
-    AnalyticsRepository,
-    _base_cte,
-    _round,
+    Repository,
+    kpi_card,
     percent,
     ratio,
-    variance_pct,
-    variance_pts,
+    requested_models,
+    rounded,
+    step_label,
 )
+from .pricing import current_price
 
-SQL_REPAIRED_BADGE = "SQL repaired"
 WEEKEND_DAYS = (5, 6)  # Saturday, Sunday
-
-STEP_LABELS: dict[str, str] = {
-    "classify_intent": "Intent detection",
-    "resolve_hierarchy_filters": "Filter resolution",
-    "retrieve_context": "Context retrieval",
-    "generate_sql": "SQL generation",
-    "repair_sql": "SQL repair",
-    "validate_sql": "SQL validation",
-    "recommendation_fallback_sql": "Recommendation fallback SQL",
-    "execute_sql": "Warehouse query",
-    "format_results": "Result formatting",
-    "generate_answer": "Answer generation",
-    "forecast": "Forecast",
-    "generate_forecast_answer": "Forecast answer",
-    "suggest_followups": "Follow-up suggestions",
-    "chart": "Chart selection",
-    "non_data": "General reply",
-    "restricted": "Restricted reply",
-    "clarify": "Clarification",
-    "error": "Error reply",
-    "store_history": "History storage",
-    "follow_up_answer": "Follow-up answer",
-    "refine": "Refine request",
-}
-
-_CALLS_CTE = """
-    , calls AS (
-        SELECT
-            f.turn_id,
-            f.local_ts,
-            f.department,
-            COALESCE(c.step_name, '') AS step_name,
-            c.billed_model AS model,
-            COALESCE(c.requested_model, c.billed_model) AS requested_model,
-            COALESCE(c.provider, 'unknown') AS provider,
-            c.rerouted,
-            c.created_at,
-            c.input_tokens_uncached + c.input_tokens_cache_write AS in_uncached,
-            c.input_tokens_cached AS in_cached,
-            c.output_tokens_thinking AS out_thinking,
-            c.output_tokens_answer AS out_answer,
-            c.cost_usd AS cost,
-            c.priced,
-            c.status
-        FROM f
-        JOIN chatbot_llm_call_analytics c ON c.turn_id = f.turn_id
-        WHERE (:model IS NULL OR c.billed_model = :model)
-          AND (:provider IS NULL OR c.provider = :provider)
-    )
-"""
-
-_TOKENS = "in_uncached + in_cached + out_thinking + out_answer"
-_FAILED = "CASE WHEN status != 'success' THEN 1 ELSE 0 END"
-_SUCCEEDED = "CASE WHEN status = 'success' THEN 1 ELSE 0 END"
-_UNPRICED = "CASE WHEN status = 'success' AND priced = 0 THEN 1 ELSE 0 END"
 
 
 def model_family(model: str | None) -> str:
@@ -111,21 +59,6 @@ def model_family(model: str | None) -> str:
     if "pro" in name:
         return "pro"
     return "other"
-
-
-def is_priced(model: str | None) -> bool:
-    return effective_price(model)[1] is not None
-
-
-def current_price(model: str | None, provider: str | None = None) -> schemas.PriceRates | None:
-    """The base price in effect now for ``model`` on ``provider`` (manual > catalog > seed), or None."""
-    key, price = effective_price(model, provider=provider)
-    if price is None:
-        return None
-    data = price_to_dict(key or "", price)
-    data.pop("model", None)
-    data.pop("provider", None)
-    return schemas.PriceRates(**data)
 
 
 @dataclass(frozen=True)
@@ -166,27 +99,21 @@ class CostTotals:
         return percent(self.failed, self.calls)
 
 
-class CostRepository(AnalyticsRepository):
-    def _calls_query(self, f: AnalyticsFilters, select_sql: str, extra: dict[str, Any] | None = None):
-        cte, params = _base_cte(f)
-        if extra:
-            params.update(extra)
-        return self._conn.execute(cte + _CALLS_CTE + select_sql, params).fetchall()
-
+class CostRepository(Repository):
     # -- building blocks ---------------------------------------------------
 
     def cost_totals(self, f: AnalyticsFilters) -> CostTotals:
-        turns = self._query(
+        turns = self._turns(
             f,
             f"SELECT COUNT(*) AS questions, COUNT(DISTINCT user_id) AS users, "
-            f"COUNT(DISTINCT {_SESSION_KEY}) AS conversations FROM f",
+            f"COUNT(DISTINCT {SESSION_KEY}) AS conversations FROM f",
         )[0]
-        calls = self._calls_query(
+        calls = self._calls(
             f,
             f"""
             SELECT
                 COUNT(*) AS calls,
-                COALESCE(SUM({_FAILED}), 0) AS failed,
+                COALESCE(SUM({FAILED}), 0) AS failed,
                 COALESCE(SUM(cost), 0) AS cost,
                 COALESCE(SUM(in_uncached), 0) AS in_uncached,
                 COALESCE(SUM(in_cached), 0) AS in_cached,
@@ -210,8 +137,8 @@ class CostRepository(AnalyticsRepository):
             mtd_end=end,
             days_elapsed=end.day,
             days_in_month=days_in_month,
-            mtd_cost_usd=_round(mtd_cost) or 0.0,
-            projected_cost_usd=_round(mtd_cost / end.day * days_in_month) or 0.0,
+            mtd_cost_usd=rounded(mtd_cost) or 0.0,
+            projected_cost_usd=rounded(mtd_cost / end.day * days_in_month) or 0.0,
             is_complete=end.day == days_in_month,
         )
 
@@ -221,46 +148,80 @@ class CostRepository(AnalyticsRepository):
         cur = self.cost_totals(f)
         lp = self.cost_totals(f.previous())
 
-        def card(key, label, unit, value, lp_value, *, rate=False, details=None) -> schemas.KpiCard:
-            return schemas.KpiCard(
-                key=key,
-                label=label,
-                unit=unit,
-                value=_round(value),
-                lp_value=_round(lp_value),
-                variance_pct=None if rate else _round(variance_pct(value, lp_value), 2),
-                variance_pts=_round(variance_pts(value, lp_value), 2) if rate else None,
-                details={k: _round(v, 4) for k, v in details.items()} if details else None,
-            )
-
         primary = [
-            card("total_llm_cost", "Total LLM Cost", "usd", cur.cost, lp.cost),
-            card("avg_cost_per_question", "Avg Cost / Question", "usd",
-                 ratio(cur.cost, cur.questions), ratio(lp.cost, lp.questions)),
-            card("tokens_in", "Tokens In", "tokens", cur.tokens_in, lp.tokens_in,
-                 details={"cached_tokens": cur.in_cached, "uncached_tokens": cur.in_uncached,
-                          "cache_hit_rate_pct": cur.cache_hit_rate}),
-            card("tokens_out", "Tokens Out", "tokens", cur.tokens_out, lp.tokens_out,
-                 details={"thinking_tokens": cur.out_thinking, "answer_tokens": cur.out_answer,
-                          "thinking_share_pct": cur.thinking_share}),
-            card("cost_per_active_user", "Cost / Active User", "usd",
-                 ratio(cur.cost, cur.users), ratio(lp.cost, lp.users)),
+            kpi_card("total_llm_cost", "Total LLM Cost", "usd", cur.cost, lp.cost),
+            kpi_card(
+                "avg_cost_per_question",
+                "Avg Cost / Question",
+                "usd",
+                ratio(cur.cost, cur.questions),
+                ratio(lp.cost, lp.questions),
+            ),
+            kpi_card(
+                "tokens_in",
+                "Tokens In",
+                "tokens",
+                cur.tokens_in,
+                lp.tokens_in,
+                details={
+                    "cached_tokens": cur.in_cached,
+                    "uncached_tokens": cur.in_uncached,
+                    "cache_hit_rate_pct": cur.cache_hit_rate,
+                },
+            ),
+            kpi_card(
+                "tokens_out",
+                "Tokens Out",
+                "tokens",
+                cur.tokens_out,
+                lp.tokens_out,
+                details={
+                    "thinking_tokens": cur.out_thinking,
+                    "answer_tokens": cur.out_answer,
+                    "thinking_share_pct": cur.thinking_share,
+                },
+            ),
+            kpi_card(
+                "cost_per_active_user",
+                "Cost / Active User",
+                "usd",
+                ratio(cur.cost, cur.users),
+                ratio(lp.cost, lp.users),
+            ),
         ]
         secondary = [
-            card("avg_cost_per_conversation", "Avg Cost / Conversation", "usd",
-                 ratio(cur.cost, cur.conversations), ratio(lp.cost, lp.conversations),
-                 details={"conversations": cur.conversations}),
-            card("llm_calls", "LLM Calls", "count", cur.calls, lp.calls),
-            card("failed_calls", "Failed Calls", "count", cur.failed, lp.failed,
-                 details={"failed_pct": cur.failed_pct}),
-            card("calls_per_question", "Calls / Question", "ratio",
-                 ratio(cur.calls, cur.questions), ratio(lp.calls, lp.questions)),
-            card("avg_tokens_per_question", "Avg Tokens / Question", "tokens",
-                 ratio(cur.total_tokens, cur.questions), ratio(lp.total_tokens, lp.questions),
-                 details={"avg_input_tokens": ratio(cur.tokens_in, cur.questions),
-                          "avg_output_tokens": ratio(cur.tokens_out, cur.questions)}),
-            card("cache_hit_rate", "Cache Hit Rate", "percent", cur.cache_hit_rate, lp.cache_hit_rate, rate=True),
-            card("thinking_share", "Thinking Share", "percent", cur.thinking_share, lp.thinking_share, rate=True),
+            kpi_card(
+                "avg_cost_per_conversation",
+                "Avg Cost / Conversation",
+                "usd",
+                ratio(cur.cost, cur.conversations),
+                ratio(lp.cost, lp.conversations),
+                details={"conversations": cur.conversations},
+            ),
+            kpi_card("llm_calls", "LLM Calls", "count", cur.calls, lp.calls),
+            kpi_card(
+                "failed_calls", "Failed Calls", "count", cur.failed, lp.failed, details={"failed_pct": cur.failed_pct}
+            ),
+            kpi_card(
+                "calls_per_question",
+                "Calls / Question",
+                "ratio",
+                ratio(cur.calls, cur.questions),
+                ratio(lp.calls, lp.questions),
+            ),
+            kpi_card(
+                "avg_tokens_per_question",
+                "Avg Tokens / Question",
+                "tokens",
+                ratio(cur.total_tokens, cur.questions),
+                ratio(lp.total_tokens, lp.questions),
+                details={
+                    "avg_input_tokens": ratio(cur.tokens_in, cur.questions),
+                    "avg_output_tokens": ratio(cur.tokens_out, cur.questions),
+                },
+            ),
+            kpi_card("cache_hit_rate", "Cache Hit Rate", "percent", cur.cache_hit_rate, lp.cache_hit_rate, rate=True),
+            kpi_card("thinking_share", "Thinking Share", "percent", cur.thinking_share, lp.thinking_share, rate=True),
         ]
         return schemas.CostKpisResponse(
             filters=f.applied(),
@@ -270,10 +231,10 @@ class CostRepository(AnalyticsRepository):
         )
 
     def cost_trends(self, f: AnalyticsFilters) -> schemas.CostTrendsResponse:
-        rows = self._calls_query(
+        rows = self._calls(
             f,
             f"SELECT date(local_ts) AS day, model, MAX(provider) AS provider, COALESCE(SUM(cost), 0) AS cost, "
-            f"COALESCE(SUM({_UNPRICED}), 0) AS unpriced FROM calls GROUP BY day, model",
+            f"COALESCE(SUM({UNPRICED}), 0) AS unpriced FROM calls GROUP BY day, model",
         )
         per_day: dict[date, dict[str, float]] = {}
         model_cost: dict[str, float] = {}
@@ -296,8 +257,8 @@ class CostRepository(AnalyticsRepository):
             daily.append(
                 schemas.DailyCostPoint(
                     date=d,
-                    total_cost_usd=_round(total) or 0.0,
-                    by_model={m: _round(costs.get(m, 0.0)) or 0.0 for m in models},
+                    total_cost_usd=rounded(total) or 0.0,
+                    by_model={m: rounded(costs.get(m, 0.0)) or 0.0 for m in models},
                 )
             )
             if d.weekday() in WEEKEND_DAYS:
@@ -313,34 +274,37 @@ class CostRepository(AnalyticsRepository):
             filters=f.applied(),
             models=[
                 schemas.ModelInfo(
-                    model=m, family=model_family(m), priced=model_unpriced.get(m, 0) == 0, provider=model_provider.get(m)
+                    model=m,
+                    family=model_family(m),
+                    priced=model_unpriced.get(m, 0) == 0,
+                    provider=model_provider.get(m),
                 )
                 for m in models
             ],
             daily=daily,
             summary=schemas.CostTrendSummary(
-                weekday_avg_cost_usd=_round(ratio(weekday_total, weekday_days)) or 0.0,
-                weekend_avg_cost_usd=_round(ratio(weekend_total, weekend_days)) or 0.0,
+                weekday_avg_cost_usd=rounded(ratio(weekday_total, weekday_days)) or 0.0,
+                weekend_avg_cost_usd=rounded(ratio(weekend_total, weekend_days)) or 0.0,
                 weekday_days=weekday_days,
                 weekend_days=weekend_days,
                 peak_date=peak[0] if peak else None,
-                peak_cost_usd=_round(peak[1]) if peak else None,
+                peak_cost_usd=rounded(peak[1]) if peak else None,
             ),
         )
 
     def model_mix(self, f: AnalyticsFilters) -> schemas.ModelMixResponse:
-        rows = self._calls_query(
+        rows = self._calls(
             f,
             f"""
             SELECT model,
                    MAX(provider) AS provider,
                    group_concat(DISTINCT requested_model) AS requested,
                    COUNT(*) AS calls,
-                   COALESCE(SUM({_FAILED}), 0) AS failed,
-                   COALESCE(SUM({_UNPRICED}), 0) AS unpriced,
+                   COALESCE(SUM({FAILED}), 0) AS failed,
+                   COALESCE(SUM({UNPRICED}), 0) AS unpriced,
                    COALESCE(SUM(in_uncached + in_cached), 0) AS tokens_in,
                    COALESCE(SUM(out_thinking + out_answer), 0) AS tokens_out,
-                   COALESCE(SUM({_TOKENS}), 0) AS tokens,
+                   COALESCE(SUM({TOKENS}), 0) AS tokens,
                    COALESCE(SUM(cost), 0) AS cost
             FROM calls
             GROUP BY model
@@ -355,7 +319,7 @@ class CostRepository(AnalyticsRepository):
                 family=model_family(r["model"]),
                 priced=r["unpriced"] == 0,
                 provider=r["provider"],
-                requested_models=sorted(set((r["requested"] or "").split(",")) - {""}),
+                requested_models=requested_models(r["requested"]),
                 unpriced_calls=r["unpriced"],
                 tokens_in=r["tokens_in"],
                 tokens_out=r["tokens_out"],
@@ -363,23 +327,23 @@ class CostRepository(AnalyticsRepository):
                 calls=r["calls"],
                 failed_calls=r["failed"],
                 total_tokens=r["tokens"],
-                cost_usd=_round(r["cost"]) or 0.0,
-                calls_share_pct=_round(percent(r["calls"], total_calls), 2) or 0.0,
-                cost_share_pct=_round(percent(r["cost"], total_cost), 2) or 0.0,
-                avg_cost_per_call_usd=_round(ratio(r["cost"], r["calls"])),
+                cost_usd=rounded(r["cost"]) or 0.0,
+                calls_share_pct=rounded(percent(r["calls"], total_calls), 2) or 0.0,
+                cost_share_pct=rounded(percent(r["cost"], total_cost), 2) or 0.0,
+                avg_cost_per_call_usd=rounded(ratio(r["cost"], r["calls"])),
             )
             for r in rows
         ]
         return schemas.ModelMixResponse(
             filters=f.applied(),
             total_calls=total_calls,
-            total_cost_usd=_round(total_cost) or 0.0,
+            total_cost_usd=rounded(total_cost) or 0.0,
             rows=mix,
             insight=model_mix_insight(mix, total_cost),
         )
 
     def pipeline_steps(self, f: AnalyticsFilters) -> schemas.PipelineStepsResponse:
-        rows = self._calls_query(
+        rows = self._calls(
             f,
             f"""
             SELECT step_name,
@@ -387,8 +351,8 @@ class CostRepository(AnalyticsRepository):
                    MAX(provider) AS provider,
                    group_concat(DISTINCT requested_model) AS requested,
                    COUNT(*) AS calls,
-                   COALESCE(SUM({_FAILED}), 0) AS failed,
-                   COALESCE(SUM({_SUCCEEDED}), 0) AS succeeded,
+                   COALESCE(SUM({FAILED}), 0) AS failed,
+                   COALESCE(SUM({SUCCEEDED}), 0) AS succeeded,
                    COALESCE(SUM(in_uncached + in_cached), 0) AS tokens_in,
                    COALESCE(SUM(out_thinking + out_answer), 0) AS tokens_out,
                    COALESCE(SUM(cost), 0) AS cost
@@ -400,20 +364,20 @@ class CostRepository(AnalyticsRepository):
         total_cost = sum(r["cost"] for r in rows)
         return schemas.PipelineStepsResponse(
             filters=f.applied(),
-            total_cost_usd=_round(total_cost) or 0.0,
+            total_cost_usd=rounded(total_cost) or 0.0,
             rows=[
                 schemas.PipelineStepRow(
                     step_name=r["step_name"],
-                    label=STEP_LABELS.get(r["step_name"], r["step_name"].replace("_", " ").capitalize()),
+                    label=step_label(r["step_name"]),
                     model=r["model"],
                     provider=r["provider"],
-                    requested_models=sorted(set((r["requested"] or "").split(",")) - {""}),
+                    requested_models=requested_models(r["requested"]),
                     calls=r["calls"],
                     failed_calls=r["failed"],
-                    avg_input_tokens=_round(ratio(r["tokens_in"], r["succeeded"]), 2),
-                    avg_output_tokens=_round(ratio(r["tokens_out"], r["succeeded"]), 2),
-                    cost_usd=_round(r["cost"]) or 0.0,
-                    cost_share_pct=_round(percent(r["cost"], total_cost), 2) or 0.0,
+                    avg_input_tokens=rounded(ratio(r["tokens_in"], r["succeeded"]), 2),
+                    avg_output_tokens=rounded(ratio(r["tokens_out"], r["succeeded"]), 2),
+                    cost_usd=rounded(r["cost"]) or 0.0,
+                    cost_share_pct=rounded(percent(r["cost"], total_cost), 2) or 0.0,
                 )
                 for r in rows
             ],
@@ -421,7 +385,7 @@ class CostRepository(AnalyticsRepository):
 
     def model_routing(self, f: AnalyticsFilters) -> schemas.ModelRoutingResponse:
         """Requested model -> answering model, with calls and cost on each path."""
-        rows = self._calls_query(
+        rows = self._calls(
             f,
             f"""
             SELECT provider,
@@ -429,8 +393,8 @@ class CostRepository(AnalyticsRepository):
                    model AS response_model,
                    MAX(rerouted) AS rerouted,
                    COUNT(*) AS calls,
-                   COALESCE(SUM({_FAILED}), 0) AS failed,
-                   COALESCE(SUM({_UNPRICED}), 0) AS unpriced,
+                   COALESCE(SUM({FAILED}), 0) AS failed,
+                   COALESCE(SUM({UNPRICED}), 0) AS unpriced,
                    COALESCE(SUM(in_uncached + in_cached), 0) AS tokens_in,
                    COALESCE(SUM(out_thinking + out_answer), 0) AS tokens_out,
                    COALESCE(SUM(cost), 0) AS cost,
@@ -454,8 +418,8 @@ class CostRepository(AnalyticsRepository):
                 unpriced_calls=r["unpriced"],
                 tokens_in=r["tokens_in"],
                 tokens_out=r["tokens_out"],
-                cost_usd=_round(r["cost"]) or 0.0,
-                cost_share_pct=_round(percent(r["cost"], total_cost), 2) or 0.0,
+                cost_usd=rounded(r["cost"]) or 0.0,
+                cost_share_pct=rounded(percent(r["cost"], total_cost), 2) or 0.0,
                 first_seen=r["first_seen"],
                 last_seen=r["last_seen"],
                 current_price=current_price(r["response_model"], r["provider"]),
@@ -468,7 +432,7 @@ class CostRepository(AnalyticsRepository):
             filters=f.applied(),
             total_calls=total_calls,
             rerouted_calls=sum(r.calls for r in rerouted),
-            rerouted_cost_usd=_round(sum(r.cost_usd for r in rerouted)) or 0.0,
+            rerouted_cost_usd=rounded(sum(r.cost_usd for r in rerouted)) or 0.0,
             unpriced_calls=unpriced,
             rows=out,
             insight=model_routing_insight(out, unpriced),
@@ -484,7 +448,7 @@ class CostRepository(AnalyticsRepository):
         ]
         questions = {
             r["department"]: r["questions"]
-            for r in self._query(
+            for r in self._turns(
                 f,
                 "SELECT COALESCE(NULLIF(department, ''), :unknown) AS department, COUNT(*) AS questions "
                 "FROM f GROUP BY 1",
@@ -493,7 +457,7 @@ class CostRepository(AnalyticsRepository):
         }
         costs = {
             r["department"]: r["cost"]
-            for r in self._calls_query(
+            for r in self._calls(
                 f,
                 "SELECT COALESCE(NULLIF(department, ''), :unknown) AS department, COALESCE(SUM(cost), 0) AS cost "
                 "FROM calls GROUP BY 1",
@@ -505,22 +469,24 @@ class CostRepository(AnalyticsRepository):
             filters=f.applied(),
             total_tokens=t.total_tokens,
             parts=[
-                schemas.TokenPart(part=key, label=label, tokens=tokens, share_pct=_round(percent(tokens, t.total_tokens), 2) or 0.0)
+                schemas.TokenPart(
+                    part=key, label=label, tokens=tokens, share_pct=rounded(percent(tokens, t.total_tokens), 2) or 0.0
+                )
                 for key, label, tokens in parts
             ],
             by_department=[
                 schemas.DepartmentCostRow(
                     department=d,
                     questions=questions[d],
-                    total_cost_usd=_round(costs.get(d, 0.0)) or 0.0,
-                    avg_cost_per_question_usd=_round(ratio(costs.get(d, 0.0), questions[d])),
+                    total_cost_usd=rounded(costs.get(d, 0.0)) or 0.0,
+                    avg_cost_per_question_usd=rounded(ratio(costs.get(d, 0.0), questions[d])),
                 )
                 for d in departments
             ],
         )
 
     def expensive_questions(self, f: AnalyticsFilters, *, limit: int = 10) -> schemas.ExpensiveQuestionsResponse:
-        top = self._query(
+        top = self._turns(
             f,
             """
             SELECT turn_id, local_ts, user_name, user_email, user_id, question_text,
@@ -542,9 +508,9 @@ class CostRepository(AnalyticsRepository):
         }
         tokens = {
             r["turn_id"]: r["tokens"]
-            for r in self._calls_query(
+            for r in self._calls(
                 f,
-                f"SELECT turn_id, COALESCE(SUM({_TOKENS}), 0) AS tokens FROM calls "
+                f"SELECT turn_id, COALESCE(SUM({TOKENS}), 0) AS tokens FROM calls "
                 "WHERE turn_id IN (SELECT value FROM json_each(:ids)) GROUP BY turn_id",
                 {"ids": ids},
             )
@@ -562,7 +528,7 @@ class CostRepository(AnalyticsRepository):
                     status=r["status"],
                     steps=steps.get(r["turn_id"], 0),
                     tokens=tokens.get(r["turn_id"], 0),
-                    cost_usd=_round(r["cost"]) or 0.0,
+                    cost_usd=rounded(r["cost"]) or 0.0,
                 )
                 for r in top
             ],
@@ -583,7 +549,8 @@ def model_routing_insight(rows: list[schemas.ModelRoutingRow], unpriced: int) ->
     if unpriced:
         missing = sorted({r.response_model for r in rows if r.unpriced_calls})
         parts.append(
-            f"{unpriced} calls on {', '.join(missing)} have no price yet; add one and their cost is filled in automatically."
+            f"{unpriced} calls on {', '.join(missing)} have no price yet; "
+            "add one and their cost is filled in automatically."
         )
     return " ".join(parts)
 
@@ -605,5 +572,8 @@ def model_mix_insight(rows: list[schemas.ModelMixRow], total_cost: float) -> str
     text = f"{top.model} accounts for {top.cost_share_pct:.0f}% of LLM cost from {top.calls_share_pct:.0f}% of calls."
     busiest = max(rows, key=lambda r: (r.calls_share_pct, -r.cost_share_pct))
     if busiest.model != top.model:
-        text += f" {busiest.model} handles {busiest.calls_share_pct:.0f}% of calls for {busiest.cost_share_pct:.0f}% of cost."
+        text += (
+            f" {busiest.model} handles {busiest.calls_share_pct:.0f}% of calls"
+            f" for {busiest.cost_share_pct:.0f}% of cost."
+        )
     return text + unpriced_note

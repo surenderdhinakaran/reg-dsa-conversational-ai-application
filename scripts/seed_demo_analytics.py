@@ -25,7 +25,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.analytics.store import ensure_analytics_schema, write_turn  # noqa: E402
+from app.analytics.schema import ensure_analytics_schema  # noqa: E402
+from app.analytics.store import write_turn  # noqa: E402
 
 # DEMO ONLY: USD per 1M tokens (input, cached input, output).
 DEMO_PRICES = {

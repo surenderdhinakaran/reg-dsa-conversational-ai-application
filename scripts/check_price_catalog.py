@@ -10,7 +10,7 @@ Application Default Credentials):
 It prints, for each configured billing service (PRICING_CATALOG_SERVICES, default
 "Vertex AI"):
 - the per-1M-token prices parsed from the catalog, next to the bundled default
-  (app/analytics/default_model_prices.json) for the same model and provider;
+  (app/analytics/pricing/default_model_prices.json) for the same model and provider;
 - Gemini SKUs for those models that were skipped (batch, image, audio, ...), so the
   matching can be checked against Google's real SKU names.
 
@@ -26,12 +26,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.analytics import price_catalog as pc  # noqa: E402
+from app.analytics.pricing import catalog as pc  # noqa: E402
 from app.config import settings  # noqa: E402
 
 
 def _bundled(provider: str) -> dict[str, dict]:
-    path = Path(__file__).resolve().parents[1] / "app" / "analytics" / "default_model_prices.json"
+    path = Path(__file__).resolve().parents[1] / "app" / "analytics" / "pricing" / "default_model_prices.json"
     entries = json.loads(path.read_text())["models"]
     out: dict[str, dict] = {}
     for e in entries:  # latest undated/dated entry per model for this provider

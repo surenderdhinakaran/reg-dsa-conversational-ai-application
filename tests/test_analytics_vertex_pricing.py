@@ -13,12 +13,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.analytics import price_catalog, price_registry, pricing
-from app.analytics.price_registry import PriceInput, add_price, record_catalog_prices
-from app.analytics.pricing import ModelPrice, TokenUsage, calculate_cost
+from app.analytics.pricing import book as pricing
+from app.analytics.pricing import catalog as price_catalog
+from app.analytics.pricing import registry as price_registry
+from app.analytics.pricing.book import ModelPrice, TokenUsage, calculate_cost
+from app.analytics.pricing.registry import PriceInput, add_price, record_catalog_prices
+from app.analytics.pricing.repricing import reprice_calls
 from app.analytics.providers import normalize_service_tier, read_response
-from app.analytics.repricing import reprice_calls
-from app.analytics.store import ensure_analytics_schema, write_turn
+from app.analytics.schema import ensure_analytics_schema
+from app.analytics.store import write_turn
 from app.analytics.tracker import TurnTelemetryTracker, _current_step, record_llm_response
 
 DEC = "2026-12-10T00:00:00+00:00"
@@ -175,7 +178,7 @@ def test_catalog_change_is_stored_once_as_a_new_version_and_logged(db_path, capl
     first = [("gemini-2.5-pro", ModelPrice(1.25, 0.125, 10.0, provider=VERTEX))]
     assert record_catalog_prices(db_path, first) == 1
     assert record_catalog_prices(db_path, first) == 0  # unchanged: nothing stored
-    with caplog.at_level(logging.WARNING, logger="app.analytics.price_registry"):
+    with caplog.at_level(logging.WARNING, logger="app.analytics.pricing.registry"):
         assert record_catalog_prices(db_path, [("gemini-2.5-pro", ModelPrice(1.5, 0.15, 12.0, provider=VERTEX))]) == 1
     assert "Google changed the google_vertex price of gemini-2.5-pro" in caplog.text
     rows = _rows(db_path, "SELECT provider, output_per_million FROM llm_model_prices WHERE source='catalog' ORDER BY price_id")
@@ -201,7 +204,7 @@ def test_missing_credentials_warn_once_and_wait_the_full_interval(caplog):
         raise price_catalog.CatalogAccessError("Catalog API HTTP 403: API not enabled")
 
     refresher = price_catalog.PriceRefresher(fetch=fetch, refresh_seconds=3600)
-    with caplog.at_level(logging.DEBUG, logger="app.analytics.price_catalog"):
+    with caplog.at_level(logging.DEBUG, logger="app.analytics.pricing.catalog"):
         assert refresher.refresh_once() is False
         assert refresher.refresh_once() is False
     assert refresher.last_failure_permanent
@@ -281,7 +284,7 @@ def test_normalize_service_tier(service_tier, traffic_type, expected):
 
 def test_misread_catalog_price_is_not_stored(seeded, caplog):
     """A reworded SKU parsing to 10x the price must not skew every cost."""
-    with caplog.at_level(logging.ERROR, logger="app.analytics.price_registry"):
+    with caplog.at_level(logging.ERROR, logger="app.analytics.pricing.registry"):
         stored = record_catalog_prices(seeded, [("gemini-2.5-pro", ModelPrice(1.25, 0.125, 100.0, provider=VERTEX))])
     assert stored == 0 and "ignored catalog price for google_vertex gemini-2.5-pro" in caplog.text
     # A real-sized change (here +20%) is stored; the check can be turned off.

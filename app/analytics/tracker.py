@@ -27,10 +27,12 @@ import uuid
 from collections.abc import Callable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from typing import Any
 
-from .pricing import CostResult, TokenUsage, calculate_cost, model_name_candidates
+from .db import non_negative_int, utc_now_iso
+from .pricing.book import CostResult, TokenUsage, cost_for_call, model_name_candidates
+from .providers import UNKNOWN, infer_provider, read_response
+from .writer import get_default_writer
 
 logger = logging.getLogger(__name__)
 
@@ -41,40 +43,11 @@ _SUBJECT_RE = re.compile(r"\bVW_GENAI_([A-Z0-9_]+)", re.IGNORECASE)
 _SUBJECT_NOISE_RE = re.compile(r"(_X000D_|_SUMMARY)+$", re.IGNORECASE)
 
 
-def _now_iso() -> str:
-    return datetime.now(UTC).isoformat()
-
-
-def _as_int(value: Any) -> int:
-    try:
-        return max(0, int(value or 0))
-    except (TypeError, ValueError):
-        return 0
-
-
 def _truncate(text: str | None, limit: int = _ERROR_MESSAGE_LIMIT) -> str | None:
     if text is None:
         return None
     text = str(text)
     return text if len(text) <= limit else text[: limit - 3] + "..."
-
-
-# --------------------------------------------------------------------------- usage
-# Provider-specific parsing lives in providers.py; these names stay importable here.
-
-from .providers import (  # noqa: E402
-    infer_provider,
-    read_response,
-    usage_from_genai,
-    usage_from_langchain,
-)
-
-__all__ = ["usage_from_genai", "usage_from_langchain", "usage_from_response"]
-
-
-def usage_from_response(response: Any) -> TokenUsage:
-    """Token usage from any supported provider response."""
-    return read_response(response).usage
 
 
 def model_was_rerouted(requested: str | None, served: str | None) -> bool:
@@ -105,16 +78,11 @@ class LLMCall:
     status: str = "success"
     error: str | None = None
     call_id: str = field(default_factory=lambda: uuid.uuid4().hex)
-    created_at: str = field(default_factory=lambda: _now_iso())
+    created_at: str = field(default_factory=utc_now_iso)
 
     @property
     def billed_model(self) -> str:
         return self.response_model or self.requested_model
-
-    # Backward-compatible names.
-    @property
-    def model(self) -> str:
-        return self.billed_model
 
     @property
     def cost_usd(self) -> float:
@@ -221,35 +189,14 @@ class StepRecord:
 _current_step: ContextVar[StepRecord | None] = ContextVar("analytics_current_step", default=None)
 
 
-PROVISIONED = "provisioned"
-
-
-def cost_for_call(
-    billed_model: str | None,
-    usage: TokenUsage,
-    at: str | None,
-    provider: str | None,
-    service_tier: str | None,
-) -> CostResult:
-    """Cost of a call, honouring its billing tier.
-
-    Provisioned-throughput calls run on prepaid capacity and are not billed per
-    token, so they cost 0 here (marked ``provisioned_throughput``).
-    """
-    if service_tier == PROVISIONED:
-        return CostResult(cost_usd=0.0, priced=True, price_key=None, source="provisioned_throughput")
-    context = {"service_tier": service_tier} if service_tier else None
-    return calculate_cost(billed_model, usage, at, provider=provider, context=context)
-
-
 def _resolve_provider(provider: str | None, requested: str | None, served: str | None) -> str:
     if provider:
         return provider.strip().lower()
     for name in (served, requested):
         guess = infer_provider(name)
-        if guess != "unknown":
+        if guess != UNKNOWN:
             return guess
-    return "unknown"
+    return UNKNOWN
 
 
 def record_llm_usage(
@@ -415,7 +362,7 @@ class TurnTelemetryTracker:
         clock: Callable[[], float] = time.perf_counter,
     ) -> None:
         self.turn_id = uuid.uuid4().hex
-        self.created_at = _now_iso()
+        self.created_at = utc_now_iso()
         self.question = question
         self.session_id = session_id
         self.user_email = user_email
@@ -439,8 +386,6 @@ class TurnTelemetryTracker:
 
     def _get_writer(self) -> Any:
         if self._writer is None:
-            from .store import get_default_writer
-
             self._writer = get_default_writer()
         return self._writer
 
@@ -475,7 +420,7 @@ class TurnTelemetryTracker:
                     step_id=uuid.uuid4().hex,
                     step_order=len(self._steps) + 1,
                     step_name=name,
-                    created_at=_now_iso(),
+                    created_at=utc_now_iso(),
                     started=self._clock(),
                 )
                 self._steps.append(step)
@@ -573,7 +518,9 @@ class TurnTelemetryTracker:
         cached = sum(t.input_cached for t in totals)
         thinking = sum(t.output_thinking for t in totals)
         answer = sum(t.output_answer for t in totals)
-        repaired = any(s.step_name == "repair_sql" for s in steps) or _as_int(self._state.get("sql_repair_count")) > 0
+        repaired = (
+            any(s.step_name == "repair_sql" for s in steps) or non_negative_int(self._state.get("sql_repair_count")) > 0
+        )
         turn = {
             "turn_id": self.turn_id,
             "session_id": self.session_id,

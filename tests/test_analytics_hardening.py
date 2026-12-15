@@ -12,19 +12,19 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.analytics import price_catalog, pricing, store
 # _restore_reloaded_modules is an autouse fixture; importing it activates it here too.
 from test_api_routes import _load_api, _restore_reloaded_modules  # noqa: F401
-from app.analytics.pricing import ModelPrice, TokenUsage, calculate_cost
-from app.analytics.repricing import reprice_unpriced_steps
-from app.analytics.store import (
-    AnalyticsWriter,
-    TelemetryJournal,
-    ensure_analytics_schema,
-    recover_orphaned_journals,
-    set_turn_rating,
-    write_turn,
-)
+
+from app.analytics import journal, store
+from app.analytics import writer as writer_mod
+from app.analytics.journal import TelemetryJournal, recover_orphaned_journals
+from app.analytics.pricing import book as pricing
+from app.analytics.pricing import catalog as price_catalog
+from app.analytics.pricing.book import ModelPrice, TokenUsage, calculate_cost
+from app.analytics.pricing.repricing import reprice_unpriced_steps
+from app.analytics.schema import ensure_analytics_schema
+from app.analytics.store import set_turn_rating, write_turn
+from app.analytics.writer import AnalyticsWriter
 
 # --------------------------------------------------------------------------- catalog parsing
 
@@ -324,7 +324,7 @@ def test_interrupted_turn_never_overwrites_a_complete_one(db_path, tmp_path):
 
 
 def test_writer_survives_sqlite_failure_by_replaying_its_journal(db_path, tmp_path, monkeypatch):
-    real_write = store.write_turn
+    real_write = writer_mod.write_turn
     failures = {"left": 1}
 
     def flaky(path, turn, steps, **kwargs):
@@ -333,7 +333,7 @@ def test_writer_survives_sqlite_failure_by_replaying_its_journal(db_path, tmp_pa
             raise sqlite3.OperationalError("database is locked")
         return real_write(path, turn, steps, **kwargs)
 
-    monkeypatch.setattr(store, "write_turn", flaky)
+    monkeypatch.setattr(writer_mod, "write_turn", flaky)
     writer = AnalyticsWriter(db_path, journal_dir=str(tmp_path / "journal"), idle_poll_seconds=0.05)
     writer.begin_turn("t1")
     writer.submit(_turn("t1"), [_step("t1", "s1")])
@@ -352,7 +352,7 @@ def test_full_queue_keeps_turns_in_journal(db_path, tmp_path):
     assert writer.submit(_turn("a"), []) is True
     assert writer.submit(_turn("b"), []) is True  # queue full, but journaled
     assert writer.stats["queue_full"] == 1
-    turns = {t["turn_id"] for t, _, _ in store.turns_from_records(writer.journal.read(), include_incomplete=False)}
+    turns = {t["turn_id"] for t, _, _ in journal.turns_from_records(writer.journal.read(), include_incomplete=False)}
     assert turns == {"a", "b"}
     writer.journal.close(delete=False)
 
@@ -404,19 +404,19 @@ def test_retention_purges_old_turns_and_their_steps(db_path):
 
 def _analytics_app(db_path, claims):
     from app import auth
-    from app.analytics.conversation_queries import ConversationRepository
+    from app.analytics.queries import AnalyticsQueries
     from app.routers import analytics as analytics_router
 
     def repository():
         conn = sqlite3.connect(db_path)
         try:
-            yield ConversationRepository(conn, 240)
+            yield AnalyticsQueries.on(conn, 240)
         finally:
             conn.close()
 
     app = FastAPI()
     app.include_router(analytics_router.router, prefix="/api/chatbot")
-    app.dependency_overrides[analytics_router.get_repository] = repository
+    app.dependency_overrides[analytics_router.get_queries] = repository
     app.dependency_overrides[auth.get_current_user] = lambda: claims
     return TestClient(app)
 

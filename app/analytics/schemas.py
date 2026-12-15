@@ -212,7 +212,9 @@ class ModelMixRow(BaseModel):
     family: ModelFamily
     priced: bool
     provider: str | None = None
-    requested_models: list[str] = Field(default_factory=list, description="Models the app asked for that this model served.")
+    requested_models: list[str] = Field(
+        default_factory=list, description="Models the app asked for that this model served."
+    )
     unpriced_calls: int = 0
     tokens_in: int = 0
     tokens_out: int = 0
@@ -499,8 +501,17 @@ class PriceHistoryResponse(BaseModel):
 class PriceCreate(BaseModel):
     """A new price version. Rates are USD per 1M tokens."""
 
-    model: str = Field(min_length=1, max_length=200, description="Model id as the provider reports it, e.g. 'gemini-2.5-flash'.")
-    provider: str | None = Field(default=None, max_length=50, description="google (Gemini Developer API) | google_vertex (Vertex AI) | openai | anthropic | aws_bedrock | ...; inferred when empty.")
+    model: str = Field(
+        min_length=1, max_length=200, description="Model id as the provider reports it, e.g. 'gemini-2.5-flash'."
+    )
+    provider: str | None = Field(
+        default=None,
+        max_length=50,
+        description=(
+            "google (Gemini Developer API) | google_vertex (Vertex AI) | openai | anthropic | aws_bedrock | ...; "
+            "inferred when empty."
+        ),
+    )
     input_per_million: float = Field(ge=0)
     cached_input_per_million: float | None = Field(default=None, ge=0, description="Defaults to the input rate.")
     output_per_million: float = Field(ge=0, description="Thinking/reasoning tokens are billed at this rate too.")
@@ -538,7 +549,9 @@ class RepriceRequest(BaseModel):
     end_date: date | None = None
     force: bool = Field(
         default=False,
-        description="Also recompute calls that are already priced (to correct a wrong price). Needs a model or date range.",
+        description=(
+            "Also recompute calls that are already priced (to correct a wrong price). Needs a model or date range."
+        ),
     )
 
 
@@ -557,7 +570,9 @@ class PricingStatusResponse(BaseModel):
     last_error: str | None = None
     catalog_fetched_at: str | None = None
     aliases: dict[str, str] = Field(default_factory=dict)
-    catalog: dict | None = Field(default=None, description="Automatic price updates from Google's Cloud Billing Catalog.")
+    catalog: dict | None = Field(
+        default=None, description="Automatic price updates from Google's Cloud Billing Catalog."
+    )
     models: list[ModelPriceInfo]
     unpriced_calls: int = 0
     unpriced_models: list[UnpricedModel] = Field(default_factory=list)

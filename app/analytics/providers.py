@@ -28,7 +28,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from .pricing import TokenUsage
+from .pricing.book import TokenUsage
 
 GOOGLE = "google"  # Gemini Developer API (AI Studio) price list
 # Vertex AI bills Gemini on its own price list and lifecycle, separate from the
@@ -249,9 +249,7 @@ def _read_response(response: Any) -> ResponseInfo:
     # LangChain AIMessage: usage_metadata is a dict, model in response_metadata.
     usage_metadata = _get(response, "usage_metadata")
     response_metadata = _get(response, "response_metadata")
-    if isinstance(usage_metadata, Mapping) and (
-        "input_tokens" in usage_metadata or "output_tokens" in usage_metadata
-    ):
+    if isinstance(usage_metadata, Mapping) and ("input_tokens" in usage_metadata or "output_tokens" in usage_metadata):
         return ResponseInfo(
             usage_from_langchain(usage_metadata),
             _langchain_model(response_metadata),
@@ -285,6 +283,8 @@ def _read_response(response: Any) -> ResponseInfo:
     # Bare usage_metadata without input/output keys (empty LangChain message, etc.).
     if response_metadata is not None:
         return ResponseInfo(
-            TokenUsage(), _langchain_model(response_metadata), normalize_service_tier(_get(response_metadata, "service_tier"))
+            TokenUsage(),
+            _langchain_model(response_metadata),
+            normalize_service_tier(_get(response_metadata, "service_tier")),
         )
     return ResponseInfo(TokenUsage(), model, tier)

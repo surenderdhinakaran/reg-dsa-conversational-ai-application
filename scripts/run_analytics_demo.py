@@ -37,7 +37,7 @@ DEMO_DOMAIN = "@demo-redington.example"
 
 
 def _fake_pipeline_module() -> types.ModuleType:
-    from app.analytics.pricing import TokenUsage
+    from app.analytics.pricing.book import TokenUsage
     from app.analytics.tracker import TurnTelemetryTracker, _current_step, record_llm_usage
 
     steps = [
@@ -125,8 +125,8 @@ def main() -> None:
     if args.demo_prices_after is not None:
         def install_later() -> None:
             time.sleep(args.demo_prices_after)
-            from app.analytics import pricing
-            from app.analytics.repricing import reprice_unpriced_steps
+            from app.analytics.pricing import book as pricing
+            from app.analytics.pricing.repricing import reprice_unpriced_steps
 
             pricing.install_prices(
                 {  # DEMO ONLY: approximate published list prices, USD per 1M tokens

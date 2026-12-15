@@ -12,7 +12,7 @@ How it works:
   output and cached-input SKUs) into one ``ModelPrice`` per model.
 - ``PriceRefresher`` runs it on a daemon thread: shortly after startup, then every
   ``PRICING_REFRESH_HOURS``. Only prices that changed are stored, as new dated
-  ``catalog`` versions (``price_registry.record_catalog_prices``); every worker then
+  ``catalog`` versions (``registry.record_catalog_prices``); every worker then
   reloads the price book and calls that had no price are repriced.
 - A failed fetch keeps the prices already in use. Missing credentials are logged once
   and retried only at the normal interval, not in a tight loop.
@@ -39,7 +39,9 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from .pricing import ModelPrice, install_prices, note_refresh_attempt
+from .book import ModelPrice, install_prices, note_refresh_attempt
+from .registry import record_catalog_prices
+from .sync import default_sync
 
 logger = logging.getLogger(__name__)
 
@@ -112,8 +114,10 @@ def _default_http_get(url: str, headers: Mapping[str, str]) -> Mapping[str, Any]
         error = CatalogAccessError if exc.code in (400, 401, 403) else CatalogError
         hint = ""
         if "API keys are not supported" in body:
-            hint = (" (this key type is refused: AI Studio / Vertex express keys starting with 'AQ.' do not work; "
-                    "create a standard API key under Google Cloud console > APIs & Services > Credentials)")
+            hint = (
+                " (this key type is refused: AI Studio / Vertex express keys starting with 'AQ.' do not work; "
+                "create a standard API key under Google Cloud console > APIs & Services > Credentials)"
+            )
         elif "API key not valid" in body:
             hint = " (the key is wrong, deleted, or from a project without the Cloud Billing API enabled)"
         elif "has not been used" in body or "is disabled" in body:
@@ -252,7 +256,12 @@ def build_model_prices(skus: Iterable[SkuPrice]) -> dict[str, ModelPrice]:
             if abs(kept.per_million - sku.per_million) > 1e-9:
                 logger.debug(
                     "Pricing: ignoring SKU %r (%.4f) for %s %s; kept %r (%.4f)",
-                    sku.description, sku.per_million, sku.model, slot, kept.description, kept.per_million,
+                    sku.description,
+                    sku.per_million,
+                    sku.model,
+                    slot,
+                    kept.description,
+                    kept.per_million,
                 )
             continue
         per_model[slot] = sku
@@ -303,12 +312,11 @@ def fetch_catalog_prices(
     params, headers = _auth(api_key)
     wanted = [name.strip().lower() for name in service_names if name and name.strip()]
     services = list(_paged(http_get, f"{base_url}/services", params, headers, "services"))
-    chosen = sorted(
-        ((pos, s) for s in services if (pos := _wanted(s, wanted)) is not None), key=lambda item: item[0]
-    )
+    chosen = sorted(((pos, s) for s in services if (pos := _wanted(s, wanted)) is not None), key=lambda item: item[0])
     if not chosen:
         nearby = sorted(
-            str(s.get("displayName")) for s in services
+            str(s.get("displayName"))
+            for s in services
             if re.search(r"vertex|gemini|agent platform", str(s.get("displayName") or ""), re.IGNORECASE)
         )
         raise CatalogError(f"None of the billing services {wanted} were found; similar services: {nearby}")
@@ -392,7 +400,8 @@ class PriceRefresher:
                     "stay in use. A new or changed API key is picked up within %s; otherwise retrying "
                     "every %.0f h. %s",
                     f"{self._tick / 60:.0f} min" if self._tick >= 60 else f"{self._tick:.0f} s",
-                    self._access_retry / 3600, message,
+                    self._access_retry / 3600,
+                    message,
                 )
             else:
                 logger.warning("Pricing: refresh failed, keeping previous prices: %s", message)
@@ -457,10 +466,8 @@ def _read_env_file(path: Path) -> str | None:
     except OSError:
         return None
     value = None
-    for line in text.splitlines():
-        line = line.strip()
-        if line.startswith("export "):
-            line = line[7:].lstrip()
+    for raw in text.splitlines():
+        line = raw.strip().removeprefix("export ").lstrip()
         if line.startswith("PRICING_CATALOG_API_KEY="):
             value = line.split("=", 1)[1].split(" #", 1)[0].strip().strip("'\"")
     return value or None
@@ -475,7 +482,7 @@ def resolve_api_key() -> str | None:
     2. the env file the app was started with (``APP_ENV_FILE``, else ``.env``), re-read;
     3. ``PRICING_CATALOG_API_KEY`` from the environment at startup.
     """
-    from ..config import settings
+    from ...config import settings
 
     key_file = Path(settings.pricing_catalog_api_key_file) if settings.pricing_catalog_api_key_file else None
     if key_file is not None:
@@ -500,8 +507,7 @@ def start_default_refresher() -> PriceRefresher | None:
         if _refresher is not None:
             return _refresher
         try:
-            from ..config import settings
-            from .price_registry import default_sync, record_catalog_prices
+            from ...config import settings
 
             if not settings.pricing_catalog_enabled:
                 logger.info("Pricing: automatic price updates off (PRICING_CATALOG_ENABLED=0); using stored prices")

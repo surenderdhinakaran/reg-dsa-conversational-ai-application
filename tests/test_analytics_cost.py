@@ -41,10 +41,12 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.analytics.cost_queries import CostRepository, model_family
-from app.analytics.pricing import TokenUsage, calculate_cost
-from app.analytics.queries import AnalyticsFilters
-from app.analytics.store import ensure_analytics_schema, write_turn
+from app.analytics.pricing.book import TokenUsage, calculate_cost
+from app.analytics.queries import AnalyticsQueries
+from app.analytics.queries.base import AnalyticsFilters
+from app.analytics.queries.cost import CostRepository, model_family
+from app.analytics.schema import ensure_analytics_schema
+from app.analytics.store import write_turn
 from app.analytics.tracker import (
     CONFIG_KEY,
     TurnTelemetryTracker,
@@ -531,13 +533,13 @@ def _make_app(db_path, user="user@example.com"):
     def repository():
         conn = sqlite3.connect(db_path)
         try:
-            yield CostRepository(conn, OFFSET)
+            yield AnalyticsQueries.on(conn, OFFSET)
         finally:
             conn.close()
 
     app = FastAPI()
     app.include_router(analytics_router.router, prefix="/api/chatbot")
-    app.dependency_overrides[analytics_router.get_repository] = repository
+    app.dependency_overrides[analytics_router.get_queries] = repository
     app.dependency_overrides[auth.get_current_user] = lambda: {"email": user}
     return app
 
