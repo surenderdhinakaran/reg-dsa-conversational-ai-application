@@ -119,13 +119,14 @@ only an API key for the Cloud Billing API.
    `PRICING_CATALOG_KEY_CHECK_SECONDS` (default 300). This is a local file read; there
    is no network call while no key is set. When a key appears or changes, Google's
    prices are read at once, without waiting for the daily refresh. Use either:
-   - **`.env`**: add `PRICING_CATALOG_API_KEY=<key>`. `scripts/deploy.sh` mounts the
-     env file read-only at `/app/.env`, so the running app sees the edit.
+   - **`.env`**: add `PRICING_CATALOG_API_KEY=<key>`. The running app re-reads `.env`
+     from its working directory (or `APP_ENV_FILE`). In Docker, start the container with
+     `-v "$PWD/.env:/app/.env:ro"` as well as `--env-file .env`; `--env-file` alone is
+     read only when the container is created.
    - **The key file**: write only the key to `pricing_catalog_api_key`, next to the
      chat history database on the data volume (for example
      `data/history/pricing_catalog_api_key` on the VM). Use this when settings come
-     from AWS Secrets Manager, or for a container that wasn't started by the updated
-     `deploy.sh`.
+     from AWS Secrets Manager, or when the container has no `.env` mount.
    Keep `PRICING_CATALOG_ENABLED=1`.
 6. **Dry-run.** Run `python scripts/check_price_catalog.py` on the server. It reads
    the catalog with that key, prints the Vertex prices it found next to the bundled

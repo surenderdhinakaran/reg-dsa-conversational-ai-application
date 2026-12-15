@@ -30,6 +30,38 @@
       "note": "Vertex AI standard on-demand list price."
     },
     {
+      "model": "gemini-2.5-flash-lite",
+      "provider": "google_vertex",
+      "input": 0.1,
+      "cached_input": 0.01,
+      "output": 0.4,
+      "note": "Vertex AI standard on-demand list price (Cloud Billing catalog, Dec 2026)."
+    },
+    {
+      "model": "gemini-3.8-flash",
+      "provider": "google_vertex",
+      "input": 1.5,
+      "cached_input": 0.15,
+      "output": 7.5,
+      "note": "Vertex AI standard on-demand list price (Cloud Billing catalog, Dec 2026)."
+    },
+    {
+      "model": "gemini-3.5-flash",
+      "provider": "google_vertex",
+      "input": 1.5,
+      "cached_input": 0.15,
+      "output": 9.0,
+      "note": "Vertex AI standard on-demand list price (Cloud Billing catalog, Dec 2026)."
+    },
+    {
+      "model": "gemini-3.5-flash-lite",
+      "provider": "google_vertex",
+      "input": 0.3,
+      "cached_input": 0.03,
+      "output": 2.5,
+      "note": "Vertex AI standard on-demand list price (Cloud Billing catalog, Dec 2026)."
+    },
+    {
       "model": "gemini-2.5-pro",
       "provider": "google",
       "input": 1.25,

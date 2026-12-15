@@ -72,5 +72,5 @@ jsons/retry_failed.py
 jsons/run_full_eval.py
 data/demo/
 
-# Database backups made by scripts/deploy.sh
+# Database backups
 data/backups/
