@@ -210,3 +210,61 @@ def test_manual_price_added_later_wins_for_later_calls(engine, db_path):
 def test_status_reports_engine(engine):
     status = pricing.price_status()["engine"]
     assert status["enabled"] is True and status["version"]
+
+
+# --------------------------------------------------------------------------- Vertex AI
+
+
+def _bundled_book(tmp_path):
+    path = str(tmp_path / "seeded.db")
+    ensure_analytics_schema(path)  # bundled seed file
+    from app.analytics import price_registry
+
+    price_registry.load_price_book(path)
+    return path
+
+
+def test_vertex_calls_use_vertex_prices_not_the_gemini_api_reroute(engine, tmp_path):
+    """The Gemini API bills gemini-2.5-pro at 3.8 Flash rates from 1 Dec 2026; Vertex AI does not."""
+    _bundled_book(tmp_path)
+    small = TokenUsage(input_uncached=100_000, output_answer=100_000)  # under the 200k tier
+    vertex = _cost("gemini-2.5-pro", small, DEC, provider="google_vertex")
+    api = _cost("gemini-2.5-pro", small, DEC, provider="google")
+    assert vertex.cost_usd == pytest.approx(0.125 + 1.0) and vertex.price.source == "seed"
+    assert vertex.price.provider == "google_vertex"
+    assert api.cost_usd == pytest.approx(0.075 + 0.375) and api.price.source.startswith("genai-prices")
+    # Same in January, when the Gemini API's rerouted rate doubles.
+    assert _cost("gemini-2.5-pro", small, JAN, provider="google_vertex").cost_usd == pytest.approx(1.125)
+    assert _cost("gemini-2.5-flash", MTOK, DEC, provider="google_vertex").cost_usd == pytest.approx(0.30 + 2.5)
+
+
+def test_vertex_long_context_uses_vertex_tier(engine, tmp_path):
+    _bundled_book(tmp_path)
+    usage = TokenUsage(input_uncached=250_000, output_answer=1_000)
+    expected = (250_000 * 2.5 + 1_000 * 15.0) / 1_000_000
+    assert _cost("gemini-2.5-pro", usage, DEC, provider="google_vertex").cost_usd == pytest.approx(expected)
+
+
+def test_seed_keeps_both_platforms_prices_for_the_same_model(tmp_path):
+    path = _bundled_book(tmp_path)
+    conn = sqlite3.connect(path)
+    providers = {r[0] for r in conn.execute("SELECT provider FROM llm_model_prices WHERE model = 'gemini-2.5-pro'")}
+    conn.close()
+    assert providers == {"google", "google_vertex"}
+
+
+def test_a_vertex_price_change_takes_effect_on_its_date(engine, db_path):
+    """How a future Google price change is applied: a new dated version, past calls unchanged."""
+    from app.analytics import price_registry
+
+    base = dict(model="gemini-2.5-pro", provider="google_vertex", cached_input_per_million=0.125)
+    add_price(db_path, PriceInput(input_per_million=1.25, output_per_million=10.0, effective_from="2025-06-17", **base))
+    add_price(db_path, PriceInput(input_per_million=2.0, output_per_million=12.0, effective_from="2027-02-01", **base))
+    price_registry.load_price_book(db_path)
+    assert _cost("gemini-2.5-pro", MTOK, JAN, provider="google_vertex").cost_usd == pytest.approx(11.25)
+    assert _cost("gemini-2.5-pro", MTOK, "2027-02-02T00:00:00+00:00", provider="google_vertex").cost_usd == pytest.approx(14.0)
+
+
+def test_engine_does_not_price_vertex_calls(engine):
+    pricing.clear_prices()
+    assert not _cost("gemini-2.5-pro", MTOK, DEC, provider="google_vertex").priced

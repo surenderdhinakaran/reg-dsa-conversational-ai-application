@@ -84,7 +84,7 @@ REGISTRY_SCHEMA = (
         note TEXT,
         created_by TEXT,
         created_at TEXT NOT NULL,
-        UNIQUE (model, source, effective_from)
+        UNIQUE (model, provider, source, effective_from)
     )
     """,
     "CREATE INDEX IF NOT EXISTS idx_model_prices_model ON llm_model_prices(model, effective_from)",
@@ -286,7 +286,7 @@ def add_price(db_path: str, price: PriceInput, *, source: str = SOURCE_MANUAL, c
             price_id = _insert(conn, clean, source=source, created_by=created_by, ignore=False)
         except sqlite3.IntegrityError as exc:
             raise PriceValidationError(
-                f"a {source} price for {clean.model} effective {clean.effective_from} already exists"
+                f"a {source} {clean.provider} price for {clean.model} effective {clean.effective_from} already exists"
             ) from exc
         row = conn.execute("SELECT * FROM llm_model_prices WHERE price_id = ?", (price_id,)).fetchone()
         return dict(row)

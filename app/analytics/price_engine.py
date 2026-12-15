@@ -42,6 +42,10 @@ _PROVIDER_IDS = {
     "aws_bedrock": "aws",
     "azure_openai": "azure",
 }
+# Providers genai-prices has no price list for. Its "google" data is the Gemini
+# Developer API's, which differs from Vertex AI (e.g. the API's 1 Dec 2026 reroute
+# pricing), so Vertex calls are priced from the stored price book instead.
+_NOT_COVERED = {"google_vertex"}
 # Service tiers that select a non-standard rate in genai-prices.
 _TIER_CONTEXT = {"flex", "priority", "fast"}
 
@@ -116,6 +120,8 @@ def price_call(
     """Price one call with genai-prices, trying each candidate name. None = unknown model."""
     from genai_prices import calc_price
 
+    if (provider or "").lower() in _NOT_COVERED:
+        return None
     timestamp = datetime.fromisoformat(at) if at else datetime.now(UTC)
     provider_id = _PROVIDER_IDS.get((provider or "").lower())
     price_context = _context(context)

@@ -500,7 +500,7 @@ class PriceCreate(BaseModel):
     """A new price version. Rates are USD per 1M tokens."""
 
     model: str = Field(min_length=1, max_length=200, description="Model id as the provider reports it, e.g. 'gemini-2.5-flash'.")
-    provider: str | None = Field(default=None, max_length=50, description="google | openai | anthropic | aws_bedrock | ...; inferred when empty.")
+    provider: str | None = Field(default=None, max_length=50, description="google (Gemini Developer API) | google_vertex (Vertex AI) | openai | anthropic | aws_bedrock | ...; inferred when empty.")
     input_per_million: float = Field(ge=0)
     cached_input_per_million: float | None = Field(default=None, ge=0, description="Defaults to the input rate.")
     output_per_million: float = Field(ge=0, description="Thinking/reasoning tokens are billed at this rate too.")

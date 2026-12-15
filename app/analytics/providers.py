@@ -30,7 +30,10 @@ from typing import Any
 
 from .pricing import TokenUsage
 
-GOOGLE = "google"
+GOOGLE = "google"  # Gemini Developer API (AI Studio) price list
+# Vertex AI bills Gemini on its own price list and lifecycle, separate from the
+# Gemini Developer API (e.g. the API's 1 Dec 2026 reroute pricing does not apply).
+GOOGLE_VERTEX = "google_vertex"
 OPENAI = "openai"
 ANTHROPIC = "anthropic"
 AWS_BEDROCK = "aws_bedrock"
@@ -65,6 +68,21 @@ def _str(value: Any) -> str | None:
     return value.strip() if isinstance(value, str) and value.strip() else None
 
 
+# Which Google platform a bare Gemini model name is billed on in this deployment.
+# The app sets it at startup from its LLM settings (app.llm); "google" by default.
+_default_google_provider = GOOGLE
+
+
+def set_default_google_provider(provider: str) -> None:
+    """Bill Gemini models whose platform is not recorded on ``provider``."""
+    global _default_google_provider
+    _default_google_provider = GOOGLE_VERTEX if provider == GOOGLE_VERTEX else GOOGLE
+
+
+def default_google_provider() -> str:
+    return _default_google_provider
+
+
 def infer_provider(model: str | None) -> str:
     """Best guess at who bills for ``model`` from its name alone."""
     name = (model or "").strip().lower()
@@ -74,7 +92,7 @@ def infer_provider(model: str | None) -> str:
         return AWS_BEDROCK
     tail = name.rsplit("/", 1)[-1]
     if "gemini" in tail or "gemma" in tail or "publishers/google" in name:
-        return GOOGLE
+        return _default_google_provider
     if tail.startswith("claude") or "publishers/anthropic" in name:
         return ANTHROPIC
     if _OPENAI_RE.search(tail):

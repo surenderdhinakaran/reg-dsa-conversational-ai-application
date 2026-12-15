@@ -102,6 +102,55 @@ Every worker reloads the manual/seed table every `PRICING_RELOAD_SECONDS`
 already priced keep their cost. To apply corrected prices to past calls, use
 `POST /analytics/pricing/reprice` with `force` and a model/date range.
 
+## Vertex AI vs the Gemini Developer API
+
+Google bills the same Gemini model name on two separate price lists. This chatbot
+calls **Vertex AI**: `DirectGenAIChat` always uses `vertexai=True`, and gemini-2.5
+models always use that client. Calls are recorded with provider `google_vertex`.
+
+- **Gemini Developer API (`google`).** Priced by genai-prices. From 2026-12-01 it
+  reroutes gemini-2.5-pro to Gemini 3.8 Flash ($0.75/$3.75) and gemini-2.5-flash to
+  Gemini 3.5 Flash-Lite, and bills at those models' rates. The 3.8 Flash rates double
+  on 2027-01-01.
+- **Vertex AI (`google_vertex`).** Has its own price list and lifecycle; the Developer
+  API's reroute pricing does not apply. genai-prices has no Vertex data, so Vertex
+  calls are never priced by it. They are priced from the stored price book:
+  - seed: gemini-2.5-pro $1.25 / $0.125 cached / $10, rising above 200k prompt
+    tokens to $2.50 / $0.25 / $15
+  - seed: gemini-2.5-flash $0.30 / $0.03 / $2.50
+  - any manual `google_vertex` price added later, which wins over the seed
+  - if a model has no `google_vertex` price, the model's other stored prices are
+    used, and the dashboard shows which provider's price it used
+
+**Check before relying on the numbers.** Compare the seed's Vertex prices with the
+Vertex AI pricing page or the GCP billing report. Google's model-versions page lists
+gemini-2.5-pro and gemini-2.5-flash with a Vertex retirement date of 2026-10-20. To
+see which model Vertex actually serves, run:
+
+    python scripts/check_served_model.py
+
+on the server. It shows each requested model, the model that answered, and any
+request error.
+
+### When Google changes a price
+
+Add a new dated version. Nothing is edited and there is no redeploy: every worker
+reloads the price book within `PRICING_RELOAD_SECONDS`.
+
+    curl -X POST "$API/api/chatbot/analytics/pricing/models" \
+      -H "Authorization: Bearer $ADMIN_TOKEN" -H "Content-Type: application/json" \
+      -d '{"model":"gemini-2.5-pro","provider":"google_vertex","effective_from":"2027-02-01T00:00:00Z",
+           "input_per_million":2.0,"cached_input_per_million":0.2,"output_per_million":12.0,
+           "long_context_threshold":200000,"long_input_per_million":4.0,
+           "long_cached_input_per_million":0.4,"long_output_per_million":18.0}'
+
+- Calls before the effective date keep the price they were billed at. Calls after it
+  use the new price.
+- If the change is recorded late, re-cost the affected window with
+  `POST /pricing/reprice` (`force` plus a model and date range).
+- To ship a price with the code instead, add a dated entry to
+  `default_model_prices.json`.
+
 ## When a model has no price
 
 Chat is never affected. The call is stored with its tokens and `priced = 0`

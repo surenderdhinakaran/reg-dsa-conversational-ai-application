@@ -13,6 +13,7 @@ from google.genai import types
 from langchain_google_genai import ChatGoogleGenerativeAI, GoogleGenerativeAIEmbeddings
 
 from .analytics.tracker import build_usage_callback, record_llm_failure, record_llm_response
+from .analytics.providers import GOOGLE, GOOGLE_VERTEX, set_default_google_provider
 from .config import Settings
 
 
@@ -241,11 +242,11 @@ class DirectGenAIChat:
                     )
         except Exception as exc:
             # Retries above are exhausted: count it as one failed call, then re-raise.
-            record_llm_failure(self._model, exc, time.perf_counter() - call_started, provider="google")
+            record_llm_failure(self._model, exc, time.perf_counter() - call_started, provider=GOOGLE_VERTEX)
             raise
         # The analytics layer reads response.model_version: when Google serves a
         # retired/rerouted model with a successor, cost follows the successor.
-        record_llm_response(self._model, response, time.perf_counter() - call_started, provider="google")
+        record_llm_response(self._model, response, time.perf_counter() - call_started, provider=GOOGLE_VERTEX)
         text = getattr(response, "text", None) or str(response)
         logger.info(
             "LLM response (direct): model=%s served_by=%s text=%s",
@@ -264,6 +265,17 @@ def _use_direct_genai(settings: Settings) -> bool:
     if uses_vertex_only_model and settings.google_api_key:
         return True
     return settings.use_vertexai and bool(settings.google_api_key)
+
+
+def google_billing_provider(settings: Settings) -> str:
+    """Price list the chat models are billed on: Vertex AI or the Gemini Developer API.
+
+    DirectGenAIChat always calls Vertex AI; the LangChain client does when USE_VERTEXAI is on.
+    """
+    vertex = _use_direct_genai(settings) or settings.use_vertexai
+    provider = GOOGLE_VERTEX if vertex else GOOGLE
+    set_default_google_provider(provider)  # so stored/legacy calls without a provider match
+    return provider
 
 
 def _vertex_kwargs(settings: Settings) -> dict:
@@ -315,6 +327,7 @@ def _resolve_thinking_budget(model: str, budget: int) -> int | None:
 
 
 def get_fast_llm(settings: Settings) -> DirectGenAIChat | ChatGoogleGenerativeAI:
+    google_billing_provider(settings)
     if _use_direct_genai(settings):
         logger.info("LLM backend: direct genai (fast) model=%s", settings.gemini_fast_model)
         return DirectGenAIChat(
@@ -339,13 +352,14 @@ def get_fast_llm(settings: Settings) -> DirectGenAIChat | ChatGoogleGenerativeAI
         model=settings.gemini_fast_model,
         temperature=0,
         request_timeout=settings.request_timeout_s,
-        callbacks=[build_usage_callback(settings.gemini_fast_model, provider="google")],
+        callbacks=[build_usage_callback(settings.gemini_fast_model, provider=google_billing_provider(settings))],
         **_vertex_kwargs(settings),
         **_api_key_kwargs(settings),
     )
 
 
 def get_pro_llm(settings: Settings) -> DirectGenAIChat | ChatGoogleGenerativeAI:
+    google_billing_provider(settings)
     if _use_direct_genai(settings):
         logger.info("LLM backend: direct genai (pro) model=%s", settings.gemini_complex_model)
         return DirectGenAIChat(
@@ -370,7 +384,7 @@ def get_pro_llm(settings: Settings) -> DirectGenAIChat | ChatGoogleGenerativeAI:
         model=settings.gemini_complex_model,
         temperature=0,
         request_timeout=settings.request_timeout_s,
-        callbacks=[build_usage_callback(settings.gemini_complex_model, provider="google")],
+        callbacks=[build_usage_callback(settings.gemini_complex_model, provider=google_billing_provider(settings))],
         **_vertex_kwargs(settings),
         **_api_key_kwargs(settings),
     )

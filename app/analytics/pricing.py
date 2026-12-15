@@ -337,8 +337,24 @@ def has_prices() -> bool:
         return bool(_book.versions)
 
 
-def resolve_price(model: str | None, at: str | datetime | None = None) -> tuple[str | None, ModelPrice | None]:
-    """Match a model name to the price in effect at ``at`` (default: now)."""
+def _for_provider(versions: list[ModelPrice], provider: str | None) -> list[ModelPrice]:
+    """Versions for ``provider`` (plus provider-less ones) when it has any, else all.
+
+    The same model name can be billed differently per platform (Gemini on Vertex AI
+    vs the Gemini Developer API), so a platform's own prices win when stored.
+    """
+    if not provider:
+        return versions
+    own = [v for v in versions if (v.provider or "").lower() == provider.lower()]
+    if not own:
+        return versions
+    return own + [v for v in versions if not v.provider]
+
+
+def resolve_price(
+    model: str | None, at: str | datetime | None = None, *, provider: str | None = None
+) -> tuple[str | None, ModelPrice | None]:
+    """Match a model name to the price in effect at ``at`` (default: now) for ``provider``."""
     candidates = model_name_candidates(model)
     if not candidates:
         return None, None
@@ -349,7 +365,7 @@ def resolve_price(model: str | None, at: str | datetime | None = None) -> tuple[
     for name in candidates:
         for key in (name, aliases.get(name)):
             if key and key in versions:
-                price = _pick(versions[key], when)
+                price = _pick(_for_provider(versions[key], provider), when)
                 if price is not None:
                     return key, price
     return None, None
@@ -415,7 +431,7 @@ def calculate_cost(
 ) -> CostResult:
     """Cost of one call: manual price, else the price engine, else any stored price."""
     when = to_utc_iso(at) if at is not None else _now_iso()
-    key, price = resolve_price(model, when)
+    key, price = resolve_price(model, when, provider=provider)
     if price is not None and source_rank(price.source) >= _SOURCE_RANK[SOURCE_MANUAL]:
         return _book_cost(key, price, usage)
     pricer = _external_pricer

@@ -293,7 +293,7 @@ def test_bundled_seed_file_loads(tmp_path):
     assert resolve_price("gemini-3.5-flash-lite", "2026-12-10")[1].input_uncached == 0.3
     assert all(p.source == "seed" for p in prices.values())
     ensure_analytics_schema(path)  # idempotent: no duplicate seed rows
-    assert _rows(path, "SELECT COUNT(*) AS n FROM llm_model_prices WHERE model = 'gemini-2.5-flash'")[0]["n"] == 1
+    assert _rows(path, "SELECT COUNT(*) AS n FROM llm_model_prices WHERE model = 'gemini-2.5-flash' AND provider = 'google'")[0]["n"] == 1
 
 
 def test_add_price_validates(db_path):

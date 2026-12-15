@@ -4,11 +4,31 @@
     "Normal pricing comes from the genai-prices engine (app/analytics/price_engine.py); seed rows are used",
     "only when the engine is disabled or does not know a model. A 'manual' price added through",
     "POST /api/chatbot/analytics/pricing/models always wins over both.",
-    "Rows are insert-only, keyed by (model, source, effective_from): to change a price, add an entry with a",
+    "Rows are insert-only, keyed by (model, provider, source, effective_from): to change a price, add an entry with a",
     "later effective_from instead of editing the number, so past costs stay as billed."
   ],
   "effective_from": "2024-01-01T00:00:00Z",
   "models": [
+    {
+      "model": "gemini-2.5-pro",
+      "provider": "google_vertex",
+      "input": 1.25,
+      "cached_input": 0.125,
+      "output": 10.0,
+      "long_context_threshold": 200000,
+      "long_input": 2.5,
+      "long_cached_input": 0.25,
+      "long_output": 15.0,
+      "note": "Vertex AI standard on-demand list price. Not affected by the Gemini Developer API's 1 Dec 2026 reroute pricing."
+    },
+    {
+      "model": "gemini-2.5-flash",
+      "provider": "google_vertex",
+      "input": 0.3,
+      "cached_input": 0.03,
+      "output": 2.5,
+      "note": "Vertex AI standard on-demand list price."
+    },
     {
       "model": "gemini-2.5-pro",
       "provider": "google",
