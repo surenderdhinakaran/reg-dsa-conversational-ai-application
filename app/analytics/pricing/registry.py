@@ -23,6 +23,7 @@ import sqlite3
 from collections.abc import Iterable, Mapping
 from contextlib import closing
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -122,6 +123,14 @@ REGISTRY_SCHEMA = (
         first_seen_at TEXT NOT NULL,
         last_seen_at TEXT NOT NULL,
         PRIMARY KEY (model, provider)
+    )
+    """,
+    # Small key/value state shared by all workers (e.g. when the catalog was last read).
+    """
+    CREATE TABLE IF NOT EXISTS llm_pricing_state (
+        key TEXT PRIMARY KEY,
+        value TEXT,
+        updated_at TEXT NOT NULL
     )
     """,
 )
@@ -452,6 +461,26 @@ def _implausible(
     return None
 
 
+def get_state(db_path: str, key: str) -> str | None:
+    try:
+        with closing(connect(db_path)) as conn:
+            row = conn.execute("SELECT value FROM llm_pricing_state WHERE key = ?", (key,)).fetchone()
+    except sqlite3.OperationalError:
+        return None
+    return row[0] if row else None
+
+
+def set_state(db_path: str, key: str, value: str | None) -> None:
+    if value is None:
+        return
+    with write_transaction(db_path) as conn:
+        conn.execute(
+            "INSERT INTO llm_pricing_state (key, value, updated_at) VALUES (?, ?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            (key, value, utc_now_iso()),
+        )
+
+
 def record_catalog_prices(
     db_path: str,
     prices: Mapping[str, ModelPrice] | Iterable[tuple[str, ModelPrice]],
@@ -459,11 +488,28 @@ def record_catalog_prices(
     max_change: float = 5.0,
     hold_change: float = 0.0,
 ) -> int:
+    """``record_catalog_price_changes``, returning only the number of prices stored."""
+    return len(record_catalog_price_changes(db_path, prices, max_change=max_change, hold_change=hold_change))
+
+
+# A catalog effective time older than this is not trusted to backdate a price.
+_MAX_BACKDATE_DAYS = 32
+
+
+def record_catalog_price_changes(
+    db_path: str,
+    prices: Mapping[str, ModelPrice] | Iterable[tuple[str, ModelPrice]],
+    *,
+    max_change: float = 5.0,
+    hold_change: float = 0.0,
+) -> list[dict[str, Any]]:
     """Store catalog prices that differ from the latest catalog price of the same model and provider.
 
-    Each change becomes a new version effective now, so calls made before it keep the
-    price they were billed at. Several workers may run this at once: the check and the
-    insert share one write transaction, so a change is stored once.
+    Each change becomes a new version, effective from when Google changed it (the
+    price's ``effective_from`` from a timeline read) or else now. Calls made before
+    it keep the price they were billed at. Several workers may run this at once: the
+    check and the insert share one write transaction, so a change is stored once.
+    Returns one ``{model, provider, effective_from, backdated}`` per stored change.
 
     A price is held (not stored, kept in ``llm_model_price_holds`` and shown on
     /pricing/status) when it breaks cached <= input <= output, when it is more than
@@ -476,7 +522,50 @@ def record_catalog_prices(
     items = list(prices.items()) if isinstance(prices, Mapping) else list(prices)
     with write_transaction(db_path, rows=True) as conn:
         now = utc_now_iso()
-        return sum(_store_catalog_price(conn, model, price, now, max_change, hold_change) for model, price in items)
+        changes = [_store_catalog_price(conn, model, price, now, max_change, hold_change) for model, price in items]
+    return [c for c in changes if c is not None]
+
+
+def _effective_from(p: ModelPrice, latest: Mapping[str, Any] | None, now: str) -> str:
+    """When a catalog change took effect: Google's effective time when it is usable, else now."""
+    try:
+        when = to_utc_iso(p.effective_from)
+    except ValueError:
+        return now
+    if when is None or when > now:
+        return now
+    oldest = (datetime.fromisoformat(now) - timedelta(days=_MAX_BACKDATE_DAYS)).isoformat()
+    if when < oldest or (latest is not None and when <= latest["effective_from"]):
+        return now
+    return when
+
+
+def _checked_storage(
+    conn: sqlite3.Connection, name: str, provider: str, storage: float | None, max_change: float
+) -> float | None:
+    """The catalog's cache-storage rate when it agrees with the stored one, else None (stored rate stays).
+
+    The catalog's unit for storage is not documented, so a value is trusted only
+    when it is within ``max_change`` (at least 5x) of a rate already stored.
+    """
+    if storage is None:
+        return None
+    row = conn.execute(
+        "SELECT storage_per_million_hour FROM llm_model_prices WHERE model = ? AND provider = ? "
+        "AND storage_per_million_hour IS NOT NULL ORDER BY effective_from DESC LIMIT 1",
+        (name, provider),
+    ).fetchone()
+    limit = max(max_change, 5.0)
+    if row is None or not row[0] or not (1 / limit <= storage / row[0] <= limit):
+        logger.info(
+            "Pricing: catalog cache-storage rate %s for %s %s not used (stored rate %s)",
+            storage,
+            provider,
+            name,
+            row[0] if row else None,
+        )
+        return None
+    return storage
 
 
 def _hold(conn: sqlite3.Connection, candidate: PriceInput, reason: str, now: str) -> None:
@@ -503,31 +592,34 @@ def _release_hold(conn: sqlite3.Connection, model: str, provider: str) -> None:
 
 def _store_catalog_price(
     conn: sqlite3.Connection, model: str, p: ModelPrice, now: str, max_change: float, hold_change: float = 0.0
-) -> bool:
+) -> dict[str, Any] | None:
     name = normalize_model_name(model)
     provider = (p.provider or infer_provider(name)).strip().lower()
+    latest = conn.execute(
+        "SELECT * FROM llm_model_prices WHERE model = ? AND provider = ? AND source = ? "
+        "ORDER BY effective_from DESC LIMIT 1",
+        (name, provider, SOURCE_CATALOG),
+    ).fetchone()
+    effective = _effective_from(p, latest, now)
     candidate = PriceInput(
         model=name,
         provider=provider,
         input_per_million=p.input_uncached,
         cached_input_per_million=p.input_cached,
         output_per_million=p.output,
-        effective_from=now,
+        effective_from=effective,
         cache_write_per_million=p.cache_write,
         long_context_threshold=p.long_context_threshold if p.long_input_uncached is not None else None,
         long_input_per_million=p.long_input_uncached,
         long_cached_input_per_million=p.long_input_cached,
         long_output_per_million=p.long_output,
         note="Cloud Billing Catalog",
+        storage_per_million_hour=_checked_storage(conn, name, provider, p.storage_per_million_hour, max_change),
+        billing_unit=p.billing_unit,
     )
-    latest = conn.execute(
-        "SELECT * FROM llm_model_prices WHERE model = ? AND provider = ? AND source = ? "
-        "ORDER BY effective_from DESC LIMIT 1",
-        (name, provider, SOURCE_CATALOG),
-    ).fetchone()
     if latest is not None and _same_rates(latest, candidate):
         _release_hold(conn, name, provider)
-        return False
+        return None
     reference = (
         latest
         or conn.execute(
@@ -548,10 +640,10 @@ def _store_catalog_price(
             name,
             problem,
         )
-        return False
+        return None
     _release_hold(conn, name, provider)
     if not _insert(conn, _validate(candidate), source=SOURCE_CATALOG, created_by="catalog", ignore=True):
-        return False
+        return None
     if latest is None:
         logger.info(
             "Pricing: official %s price for %s stored: input %s, cached %s, output %s per 1M",
@@ -573,15 +665,17 @@ def _store_catalog_price(
             candidate.cached_input_per_million,
             latest["output_per_million"],
             candidate.output_per_million,
-            now,
+            effective,
         )
-    return True
+    return {"model": name, "provider": provider, "effective_from": effective, "backdated": effective < now}
 
 
 def _same_rates(row: Mapping[str, Any], p: PriceInput) -> bool:
     def eq(a: float | None, b: float | None) -> bool:
         return (a is None and b is None) or (a is not None and b is not None and abs(a - b) < 1e-12)
 
+    if (row["billing_unit"] or UNIT_TOKEN) != (p.billing_unit or UNIT_TOKEN):
+        return False
     return all(
         eq(row[col], getattr(p, col))
         for col in (
@@ -592,6 +686,7 @@ def _same_rates(row: Mapping[str, Any], p: PriceInput) -> bool:
             "long_input_per_million",
             "long_cached_input_per_million",
             "long_output_per_million",
+            "storage_per_million_hour",
         )
     )
 

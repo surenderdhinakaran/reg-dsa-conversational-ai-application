@@ -10,10 +10,20 @@ How it works:
   default "Vertex AI"), pages through their SKUs and turns the Gemini text-token SKUs
   ("Gemini 2.5 Pro Text Input - Predictions", "... Text Input (Long) - Predictions",
   output and cached-input SKUs) into one ``ModelPrice`` per model.
+- It also reads the context-cache storage SKUs ("... Caching Storage ...", USD per
+  1M token-hours) and the "Embeddings for Text" SKU (USD per 1M characters, for
+  text-embedding-004/005 and text-multilingual-embedding-002). Their units are not
+  documented, so such a value is used only when it is within
+  ``PRICING_CATALOG_MAX_CHANGE`` of the stored (seed) rate; otherwise the stored
+  rate stays in use.
 - ``PriceRefresher`` runs it on a daemon thread: shortly after startup, then every
   ``PRICING_REFRESH_HOURS``. Only prices that changed are stored, as new dated
-  ``catalog`` versions (``registry.record_catalog_prices``); every worker then
+  ``catalog`` versions (``registry.record_catalog_price_changes``); every worker then
   reloads the price book and calls that had no price are repriced.
+- Each read asks for the price timeline since the previous successful read
+  (``startTime``). A price Google changed in between is stored effective from the
+  moment Google changed it (the SKU's ``effectiveTime``), and the calls made since
+  then are re-costed at the new price.
 - A failed fetch keeps the prices already in use. Missing credentials are logged once
   and retried only at the normal interval, not in a tight loop.
 
@@ -39,8 +49,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from .book import ModelPrice, install_prices, note_refresh_attempt
-from .registry import record_catalog_prices
+from .book import UNIT_CHARACTER, ModelPrice, install_prices, note_refresh_attempt, to_utc_iso
+from .registry import get_state, record_catalog_price_changes, set_state
 from .sync import default_sync
 
 logger = logging.getLogger(__name__)
@@ -68,6 +78,17 @@ _TOKEN_UNITS = {"count", "token", "tokens", "1"}
 _GA_RE = re.compile(r"\bGA\b")
 _THINKING_RE = re.compile(r"\bthinking\b", re.IGNORECASE)
 _REGIONAL_RE = re.compile(r"\bregional\b", re.IGNORECASE)
+
+# Context-cache storage SKUs ("Gemini 2.5 Pro Input Text Caching Storage - Predictions").
+_STORAGE_RE = re.compile(r"\b(cach\w*)\b.*\bstorage\b|\bstorage\b.*\bcach\w*\b", re.IGNORECASE)
+_STORAGE_SKIP_RE = re.compile(r"\b(image|images|audio|video|batch|tuning|tuned|provisioned)\b", re.IGNORECASE)
+# "Embeddings for Text - Predictions": the text embedding models billed per character.
+_EMBEDDING_RE = re.compile(r"^\s*embeddings?\s+for\s+text\b", re.IGNORECASE)
+_EMBEDDING_SKIP_RE = re.compile(r"\b(batch|tuning|tuned|multimodal|image|video|gemini)\b", re.IGNORECASE)
+TEXT_EMBEDDING_MODELS = ("text-embedding-005", "text-embedding-004", "text-multilingual-embedding-002")
+_EMBEDDING_KEY = "text-embeddings"
+STATE_LAST_READ = "catalog_last_read_at"
+_LA = "America/Los_Angeles"
 
 HttpGet = Callable[[str, Mapping[str, str]], Mapping[str, Any]]
 # [(model, price)] from fetch_catalog_prices; a {model: price} mapping is accepted too.
@@ -168,10 +189,11 @@ def _paged(http_get: HttpGet, url: str, params: dict[str, str], headers: dict[st
 @dataclass(frozen=True)
 class SkuPrice:
     model: str
-    kind: str  # "input" | "cached" | "output"
+    kind: str  # "input" | "cached" | "output" | "storage" (per 1M token-hours) | "embedding" (per 1M chars)
     long_context: bool
     per_million: float
     description: str
+    effective_time: str | None = None  # when the SKU's latest price took effect (with a startTime read)
 
     @property
     def preference(self) -> int:
@@ -199,14 +221,26 @@ def _money(unit_price: Mapping[str, Any] | None) -> float:
     return float(unit_price.get("units") or 0) + float(unit_price.get("nanos") or 0) / 1e9
 
 
-def _per_million_tokens(sku: Mapping[str, Any]) -> float | None:
-    """USD per 1M tokens from the SKU's latest pricing expression, or None if not token-priced."""
+def _effective_time(sku: Mapping[str, Any]) -> str | None:
+    infos = sku.get("pricingInfo") or []
+    try:
+        return to_utc_iso(infos[-1].get("effectiveTime")) if infos else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _per_million_tokens(sku: Mapping[str, Any], *, any_unit: bool = False) -> float | None:
+    """USD per 1M base units from the SKU's latest pricing expression.
+
+    None when the SKU is not token-priced, unless ``any_unit`` (storage and
+    embedding SKUs, whose base units are checked against the stored rate instead).
+    """
     infos = sku.get("pricingInfo") or []
     if not infos:
         return None
     expression = infos[-1].get("pricingExpression") or {}
     base_unit = str(expression.get("baseUnit") or "").strip().lower()
-    if base_unit not in _TOKEN_UNITS:
+    if base_unit not in _TOKEN_UNITS and not any_unit:
         return None
     factor = float(expression.get("baseUnitConversionFactor") or 1) or 1.0
     rates = expression.get("tieredRates") or []
@@ -220,8 +254,28 @@ def _per_million_tokens(sku: Mapping[str, Any]) -> float | None:
     return round(price_per_usage_unit / factor * 1_000_000, 9)
 
 
+def _parse_unit_sku(sku: Mapping[str, Any], description: str) -> SkuPrice | None:
+    """A context-cache storage or text-embedding SKU, or None."""
+    match = _MODEL_RE.search(description)
+    if match and _STORAGE_RE.search(description) and not _STORAGE_SKIP_RE.search(description):
+        family = re.sub(r"[\s-]+", "-", match.group(2).lower())
+        model = f"gemini-{match.group(1)}-{family}"
+        kind = "storage"
+    elif _EMBEDDING_RE.search(description) and not _EMBEDDING_SKIP_RE.search(description):
+        model, kind = _EMBEDDING_KEY, "embedding"
+    else:
+        return None
+    per_million = _per_million_tokens(sku, any_unit=True)
+    if per_million is None or per_million <= 0:
+        return None
+    return SkuPrice(model, kind, False, per_million, description, _effective_time(sku))
+
+
 def parse_sku(sku: Mapping[str, Any]) -> SkuPrice | None:
     description = str(sku.get("description") or "")
+    unit_sku = _parse_unit_sku(sku, description)
+    if unit_sku is not None:
+        return unit_sku
     match = _MODEL_RE.search(description)
     if not match or _SKIP_RE.search(description):
         return None
@@ -238,7 +292,7 @@ def parse_sku(sku: Mapping[str, Any]) -> SkuPrice | None:
     per_million = _per_million_tokens(sku)
     if per_million is None or per_million <= 0:
         return None
-    return SkuPrice(model, kind, bool(_LONG_RE.search(description)), per_million, description)
+    return SkuPrice(model, kind, bool(_LONG_RE.search(description)), per_million, description, _effective_time(sku))
 
 
 def build_model_prices(skus: Iterable[SkuPrice]) -> dict[str, ModelPrice]:
@@ -266,6 +320,13 @@ def build_model_prices(skus: Iterable[SkuPrice]) -> dict[str, ModelPrice]:
             continue
         per_model[slot] = sku
     prices: dict[str, ModelPrice] = {}
+    embedding = slots.pop(_EMBEDDING_KEY, {}).get(("embedding", False))
+    if embedding is not None:
+        rate = embedding.per_million
+        for name in TEXT_EMBEDDING_MODELS:
+            prices[name] = ModelPrice(
+                rate, rate, rate, billing_unit=UNIT_CHARACTER, effective_from=embedding.effective_time
+            )
     for model, per_model in slots.items():
         base_in = per_model.get(("input", False))
         base_out = per_model.get(("output", False))
@@ -278,6 +339,8 @@ def build_model_prices(skus: Iterable[SkuPrice]) -> dict[str, ModelPrice]:
         long_in = per_model.get(("input", True))
         long_out = per_model.get(("output", True))
         long_cached = per_model.get(("cached", True))
+        storage = per_model.get(("storage", False))
+        times = [sku.effective_time for sku in per_model.values() if sku.effective_time]
         prices[model] = ModelPrice(
             input_uncached=base_in.per_million,
             input_cached=(cached or base_in).per_million,
@@ -285,6 +348,8 @@ def build_model_prices(skus: Iterable[SkuPrice]) -> dict[str, ModelPrice]:
             long_input_uncached=long_in.per_million if long_in else None,
             long_input_cached=long_cached.per_million if long_cached else None,
             long_output=long_out.per_million if long_out else None,
+            storage_per_million_hour=storage.per_million if storage else None,
+            effective_from=max(times) if times else None,
         )
     return prices
 
@@ -301,14 +366,59 @@ def _wanted(service: Mapping[str, Any], wanted: list[str]) -> int | None:
     return None
 
 
+def catalog_start_time(last_read: str | None, now: datetime | None = None) -> str | None:
+    """``startTime`` for a timeline read since ``last_read``.
+
+    The API wants the range inside one calendar month in America/Los_Angeles, so a
+    read from an earlier month starts at this month's first instant instead.
+    """
+    if not last_read:
+        return None
+    from zoneinfo import ZoneInfo
+
+    now = now or datetime.now(UTC)
+    try:
+        start = datetime.fromisoformat(str(last_read))
+    except ValueError:
+        return None
+    if start.tzinfo is None:
+        start = start.replace(tzinfo=UTC)
+    month_start = now.astimezone(ZoneInfo(_LA)).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    start = max(start, month_start.astimezone(UTC))
+    if start >= now:
+        return None
+    return start.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def fetch_catalog_prices(
     *,
     api_key: str | None,
     service_names: Iterable[str],
     http_get: HttpGet = _default_http_get,
     base_url: str = CATALOG_BASE_URL,
+    start_time: str | None = None,
 ) -> tuple[list[tuple[str, ModelPrice]], str]:
-    """Read the catalog: ([(model, price with provider set)], source description). Raises CatalogError."""
+    """Read the catalog: ([(model, price with provider set)], source description). Raises CatalogError.
+
+    With ``start_time`` the SKUs carry their price timeline since then, so each
+    price is dated from when Google changed it. If the API refuses the time range,
+    the read is repeated for the latest prices only (dated now).
+    """
+    if start_time:
+        try:
+            return _fetch(api_key, service_names, http_get, base_url, start_time)
+        except CatalogError as exc:
+            logger.warning("Pricing: catalog timeline read failed (%s); reading latest prices only", exc)
+    return _fetch(api_key, service_names, http_get, base_url, None)
+
+
+def _fetch(
+    api_key: str | None,
+    service_names: Iterable[str],
+    http_get: HttpGet,
+    base_url: str,
+    start_time: str | None,
+) -> tuple[list[tuple[str, ModelPrice]], str]:
     params, headers = _auth(api_key)
     wanted = [name.strip().lower() for name in service_names if name and name.strip()]
     services = list(_paged(http_get, f"{base_url}/services", params, headers, "services"))
@@ -325,12 +435,15 @@ def fetch_catalog_prices(
         provider = provider_for_service(service)
         skus: list[SkuPrice] = []
         url = f"{base_url}/{service['name']}/skus"
-        for raw in _paged(http_get, url, dict(params, currencyCode="USD"), headers, "skus"):
+        sku_params = dict(params, currencyCode="USD", **({"startTime": start_time} if start_time else {}))
+        for raw in _paged(http_get, url, sku_params, headers, "skus"):
             parsed = parse_sku(raw)
             if parsed is not None:
                 skus.append(parsed)
         for model, price in build_model_prices(skus).items():
-            result.append((model, replace(price, provider=provider, source="catalog")))
+            # Without a time range, effectiveTime only says "within the last 12 hours".
+            dated = price.effective_from if start_time else None
+            result.append((model, replace(price, provider=provider, source="catalog", effective_from=dated)))
     if not result:
         raise CatalogError("Catalog returned no usable Gemini text-token prices")
     source = "Cloud Billing Catalog: " + ", ".join(str(s.get("displayName") or s.get("name")) for _, s in chosen)
@@ -496,6 +609,61 @@ def resolve_api_key() -> str | None:
     return _read_env_file(env_file) or settings.pricing_catalog_api_key or None
 
 
+def apply_catalog_prices(
+    db_path: str,
+    prices: Iterable[tuple[str, ModelPrice]],
+    *,
+    max_change: float,
+    hold_change: float,
+) -> list[dict[str, Any]]:
+    """Store changed catalog prices, reload every worker's book and re-cost calls since each change.
+
+    A change dated in the past (Google changed the price between two reads) re-costs
+    that model's calls from the change on, so no call keeps the old price.
+    """
+    from .repricing import reprice_calls
+
+    changes = record_catalog_price_changes(db_path, prices, max_change=max_change, hold_change=hold_change)
+    if not changes:
+        return changes
+    sync = default_sync()
+    if sync is not None:
+        sync.sync_once(force=True)  # reload now and reprice unpriced calls
+    else:
+        from .registry import load_price_book
+
+        load_price_book(db_path)
+    for change in changes:
+        if not change["backdated"]:
+            continue
+        recosted = 0
+        for billed in _billed_names_since(db_path, change):
+            recosted += reprice_calls(db_path, model=billed, start=change["effective_from"], force=True)["calls"]
+        logger.warning(
+            "Pricing: %s %s changed at %s; re-costed %d calls made since then at the new price",
+            change["provider"],
+            change["model"],
+            change["effective_from"],
+            recosted,
+        )
+    return changes
+
+
+def _billed_names_since(db_path: str, change: Mapping[str, Any]) -> list[str]:
+    """Billed model names (e.g. dated builds such as ``-001``) that price as the changed model."""
+    from contextlib import closing
+
+    from ..db import connect
+    from .book import resolve_price
+
+    with closing(connect(db_path)) as conn:
+        rows = conn.execute(
+            "SELECT DISTINCT billed_model FROM chatbot_llm_call_analytics WHERE created_at >= ? AND provider = ?",
+            (change["effective_from"], change["provider"]),
+        ).fetchall()
+    return [r[0] for r in rows if r[0] and resolve_price(r[0], provider=change["provider"])[0] == change["model"]]
+
+
 _refresher: PriceRefresher | None = None
 _refresher_lock = threading.Lock()
 
@@ -513,24 +681,28 @@ def start_default_refresher() -> PriceRefresher | None:
                 logger.info("Pricing: automatic price updates off (PRICING_CATALOG_ENABLED=0); using stored prices")
                 return None
 
+            read_started: dict[str, str] = {}
+
             def fetch() -> tuple[CatalogPrices, str]:
+                read_started["at"] = datetime.now(UTC).isoformat()
+                last_read = (
+                    get_state(settings.chat_history_db, STATE_LAST_READ) if settings.pricing_registry_enabled else None
+                )
                 return fetch_catalog_prices(
                     api_key=resolve_api_key(),
                     service_names=settings.pricing_catalog_services,
+                    start_time=catalog_start_time(last_read),
                 )
 
             def store(prices: CatalogPrices, source: str) -> None:
                 if settings.pricing_registry_enabled:
-                    stored = record_catalog_prices(
+                    apply_catalog_prices(
                         settings.chat_history_db,
                         _pairs(prices),
                         max_change=settings.pricing_catalog_max_change,
                         hold_change=settings.pricing_catalog_hold_change,
                     )
-                    if stored:
-                        sync = default_sync()
-                        if sync is not None:
-                            sync.sync_once(force=True)  # reload now and reprice unpriced calls
+                    set_state(settings.chat_history_db, STATE_LAST_READ, read_started.get("at"))
                 else:
                     install_prices(dict(_pairs(prices)), source=source)
 

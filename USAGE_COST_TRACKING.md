@@ -120,6 +120,7 @@ chatbot_turn_analytics      1 row per question        total_cost_usd = Σ steps
 llm_model_prices    insert-only price versions (model, provider, source, effective_from, effective_to,
                     rates…, storage_per_million_hour, billing_unit token|character)
 llm_model_price_holds  catalog prices held for a person to confirm (see below)
+llm_pricing_state   shared state, e.g. when the catalog was last read
 llm_model_aliases   alias → model (bill a new model id at an existing price)
 ```
 
@@ -145,14 +146,16 @@ Prices are never fetched on a chat request: a call's cost is an in-memory lookup
 2. **catalog**: Google's official list prices, read automatically from the
    [Cloud Billing Catalog API](https://cloud.google.com/billing/docs/how-to/get-pricing-information-api)
    by a background thread (`app/analytics/pricing/catalog.py`). It runs shortly after
-   startup, then every `PRICING_REFRESH_HOURS` (default 12). When a price differs
+   startup, then every `PRICING_REFRESH_HOURS` (default 6). It reads token prices,
+   context-cache storage rates and the text-embedding rate. When a price differs
    from the last one stored, it is inserted as a new dated version and a
-   `Google changed the ... price` warning is logged. A catalog price is **held**,
-   not applied, when it breaks `cached ≤ input ≤ output`, or moves more than
-   `PRICING_CATALOG_HOLD_CHANGE` (default 0.25 = 25%) from the stored price, or more
-   than `PRICING_CATALOG_MAX_CHANGE` times. Held prices are listed in
-   `/pricing/status → held_catalog_prices` with the reason; confirm a real change
-   by adding it with `POST /pricing/models`.
+   `Google changed the ... price` warning is logged. **Real changes apply
+   automatically.** Only a misread is **held**, not applied: a price that breaks
+   `cached ≤ input ≤ output` or is more than `PRICING_CATALOG_MAX_CHANGE` times
+   (default 5) away from the stored one. Held prices are listed in
+   `/pricing/status → held_catalog_prices` with the reason. Set
+   `PRICING_CATALOG_HOLD_CHANGE` (e.g. 0.25) only if every change over that size
+   should wait for a person instead.
 3. **seed**: bundled defaults (`app/analytics/pricing/default_model_prices.json`), so a server
    without Billing API access still prices every call.
 
@@ -220,17 +223,25 @@ Notes:
 - **Key handling.** The key is sent in the `X-Goog-Api-Key` header, never in the URL,
   so it doesn't appear in proxy logs.
 
-**How often it checks.** Every `PRICING_REFRESH_HOURS`, 24 by default. Google
-reprices Vertex models every few months, sometimes with about two weeks' notice, so a
-daily check keeps the dashboard at most a day behind for a few small requests.
-Checking monthly could leave costs wrong for weeks. A change is stored effective from
-the moment it is seen. To record a known future change with its exact date, add it
-in advance (see below).
+**How often it checks, and no gap after a change.** Every `PRICING_REFRESH_HOURS`, 6
+by default (a few small, free requests). Each read asks the catalog for the price
+timeline since the previous successful read (`startTime`, stored in
+`llm_pricing_state` so every worker and a restart share it). A changed price is
+stored **effective from the moment Google changed it** (the SKU's `effectiveTime`),
+and every call made since then is re-costed at the new price, along with its step,
+question and dashboard totals. So no call keeps an outdated price, even though the
+change is noticed up to 6 hours later. If the API refuses the time range, the read
+falls back to the latest prices, stored effective from the moment they are seen.
+(The API limits a timeline to one calendar month in Los Angeles time, so a read
+crossing a month start dates the change no earlier than that month start.)
 
 **Safety check.** A catalog price more than `PRICING_CATALOG_MAX_CHANGE` times (default
-5) above or below the stored price is not stored. It is logged as an error, since it
-is almost certainly a SKU that Google reworded and that was parsed wrong. If it's a
-real change, add it by hand.
+5) above or below the stored price, or with cached > input or input > output, is not
+stored. It is logged as an error and listed as held, since it is almost certainly a
+SKU that Google reworded and that was parsed wrong. If it's a real change, add it by
+hand. Cache-storage and embedding SKUs have undocumented units, so their catalog
+value is used only when it is within that range of the stored rate; otherwise the
+stored (seed) rate stays in use.
 
 **Without access.** The app logs one warning ("prices will not update
 automatically"), keeps using the seed and manual prices, and retries every
@@ -265,7 +276,8 @@ models always use that client. Calls are recorded with provider `google_vertex`.
   borrowed, because the two lists differ.
 - Seeded Vertex rates for the other billed items: context-cache storage $4.50 (2.5
   Pro) and $1.00 (2.5 Flash, Flash-Lite) per 1M token-hours; `text-embedding-005`
-  $0.025 per 1M characters. Check these against the Vertex AI pricing page.
+  $0.025 per 1M characters. The catalog keeps them current when it can read
+  them (see the safety check); check them against the Vertex AI pricing page.
 
 **Check before relying on the numbers.** Compare the seed's Vertex prices with the
 Vertex AI pricing page or the GCP billing report. Google's model-versions page lists
@@ -279,8 +291,9 @@ request error.
 
 ### When Google changes a price
 
-With automatic updates set up, nothing is needed: the next catalog read stores the
-new price, effective from that moment, within `PRICING_REFRESH_HOURS`.
+With automatic updates set up, nothing is needed: the next catalog read (within
+`PRICING_REFRESH_HOURS`) stores the new price effective from when Google changed it
+and re-costs the calls made since then.
 
 Without catalog access, or to record a change in advance with its exact date, add
 a dated version. Nothing is edited and there is no redeploy: every worker reloads

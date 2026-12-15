@@ -548,3 +548,199 @@ def test_cross_provider_price_is_never_borrowed(db):
     usage = TokenUsage(input_uncached=1000)
     assert calculate_cost("gemini-2.0-flash", usage, provider="google").priced
     assert not calculate_cost("gemini-2.0-flash", usage, provider=VERTEX).priced
+
+
+# --------------------------------------------------------------------------- always the latest price
+
+
+def _catalog_sku(description, unit_price, *, factor=1, base_unit="count", effective=None, history=()):
+    """A catalog SKU; ``history`` holds earlier (unit_price, effective) entries of its timeline."""
+
+    def info(price, when):
+        units, nanos = int(price), round((price - int(price)) * 1e9)
+        entry = {
+            "pricingExpression": {
+                "baseUnit": base_unit,
+                "baseUnitConversionFactor": factor,
+                "tieredRates": [
+                    {"startUsageAmount": 0, "unitPrice": {"currencyCode": "USD", "units": str(units), "nanos": nanos}}
+                ],
+            }
+        }
+        return {**entry, **({"effectiveTime": when} if when else {})}
+
+    return {"description": description, "pricingInfo": [info(p, w) for p, w in history] + [info(unit_price, effective)]}
+
+
+def _vertex_http(skus, seen=None, refuse_start_time=False):
+    def http_get(url, headers):
+        if seen is not None:
+            seen.append(url)
+        if "/services?" in url:
+            return {
+                "services": [
+                    {"name": "services/C7E2-9256-1C43", "serviceId": "C7E2-9256-1C43", "displayName": "Vertex AI"}
+                ]
+            }
+        if refuse_start_time and "startTime=" in url:
+            from app.analytics.pricing.catalog import CatalogAccessError
+
+            raise CatalogAccessError("Catalog API HTTP 400: invalid time range")
+        return {"skus": skus}
+
+    return http_get
+
+
+def _flash_skus(input_price, *, effective=None, history=(), storage=None, embedding=None):
+    skus = [
+        _catalog_sku(
+            "Gemini 2.5 Flash GA Text Input - Predictions",
+            input_price / 1e6,
+            effective=effective,
+            history=[(p / 1e6, w) for p, w in history],
+        ),
+        _catalog_sku("Gemini 2.5 Flash GA Text Output - Predictions", 2.5e-6, effective=effective),
+        _catalog_sku("Gemini 2.5 Flash GA Cached Text Input - Predictions", 0.03e-6, effective=effective),
+    ]
+    if storage is not None:
+        skus.append(_catalog_sku("Gemini 2.5 Flash Input Text Caching Storage - Predictions", storage / 1e6))
+    if embedding is not None:
+        skus.append(_catalog_sku("Embeddings for Text - Predictions", embedding / 1e3, factor=1000 / 1000))
+    return skus
+
+
+def test_catalog_reads_cache_storage_and_embedding_rates(db):
+    from app.analytics.pricing import catalog
+
+    prices, _ = catalog.fetch_catalog_prices(
+        api_key="k", service_names=["Vertex AI"], http_get=_vertex_http(_flash_skus(0.30, storage=1.2, embedding=0.03))
+    )
+    by_model = dict(prices)
+    assert by_model[FLASH].storage_per_million_hour == pytest.approx(1.2)
+    assert by_model["text-embedding-005"].billing_unit == "character"
+    assert by_model["text-embedding-005"].input_uncached == pytest.approx(0.03 * 1000)  # per-1k-char unit price
+
+    # A storage value far from the stored rate (an unknown unit) is not used; the seed rate stays.
+    record_catalog_prices(db, [(FLASH, dataclasses.replace(by_model[FLASH], storage_per_million_hour=1000.0))])
+    price_registry.load_price_book(db)
+    storage = cost_for_call(FLASH, TokenUsage(), None, VERTEX, None, kind="cache_storage", units=1_000_000)
+    assert storage.cost_usd == pytest.approx(FLASH_STORAGE)
+    # A plausible one is used.
+    record_catalog_prices(db, [(FLASH, dataclasses.replace(by_model[FLASH], storage_per_million_hour=1.2))])
+    price_registry.load_price_book(db)
+    storage = cost_for_call(FLASH, TokenUsage(), None, VERTEX, None, kind="cache_storage", units=1_000_000)
+    assert storage.cost_usd == pytest.approx(1.2)
+
+
+def test_embedding_catalog_rate_in_a_wrong_unit_is_held_not_applied(db):
+    from app.analytics.pricing import catalog
+
+    def embedding_prices(unit_price):
+        prices, _ = catalog.fetch_catalog_prices(
+            api_key="k", service_names=["Vertex AI"], http_get=_vertex_http(_flash_skus(0.30, embedding=unit_price))
+        )
+        return [(m, p) for m, p in prices if m.startswith("text-")]
+
+    # $0.025 per 1k characters read as per character: 1000x the stored rate, a misread.
+    assert record_catalog_prices(db, embedding_prices(0.025)) == 0
+    # $0.000025 per 1k characters = $0.025 per 1M: matches, stored as the catalog rate.
+    assert record_catalog_prices(db, embedding_prices(0.000025)) == 3
+    price_registry.load_price_book(db)
+    assert cost_for_call(
+        "text-embedding-005", TokenUsage(), None, VERTEX, None, kind="embedding", units=1_000_000
+    ).cost_usd == pytest.approx(EMBEDDING_PER_M_CHARS)
+
+
+def test_a_real_price_change_applies_automatically_by_default(db):
+    assert settings.pricing_catalog_hold_change == 0
+    assert (
+        record_catalog_prices(
+            db,
+            [(FLASH, ModelPrice(0.60, 0.06, 5.0, provider=VERTEX))],
+            hold_change=settings.pricing_catalog_hold_change,
+        )
+        == 1
+    )
+    price_registry.load_price_book(db)
+    assert calculate_cost(FLASH, TokenUsage(input_uncached=1_000_000), provider=VERTEX).cost_usd == pytest.approx(0.60)
+    assert settings.pricing_refresh_hours == 6
+
+
+def test_price_change_found_late_is_dated_when_google_made_it_and_calls_since_are_recosted(db):
+    from datetime import UTC, datetime, timedelta
+
+    from app.analytics.pricing import catalog
+
+    now = datetime.now(UTC)
+    changed_at = (now - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def turn_at(hours_ago, served=None):
+        sink = _Sink()
+        tracker, step = _tracked(sink)
+        token = _current_step.set(step)
+        from app.analytics.tracker import record_llm_usage
+
+        record_llm_usage(FLASH, TokenUsage(input_uncached=1_000_000), 1.0, provider=VERTEX, response_model=served)
+        _current_step.reset(token)
+        tracker.end_step(step, result={})
+        tracker.finish({})
+        write_turn(db, sink.turn, sink.steps)
+        when = (now - timedelta(hours=hours_ago)).isoformat()
+        with sqlite3.connect(db) as conn:
+            conn.execute(
+                "UPDATE chatbot_llm_call_analytics SET created_at = ? WHERE turn_id = ?", (when, sink.turn["turn_id"])
+            )
+        return sink.turn["turn_id"]
+
+    # All priced at the old $0.30 when recorded; one answered by a dated build of the model.
+    before, after, dated = turn_at(3), turn_at(1), turn_at(1, served="gemini-2.5-flash-001")
+
+    seen = []
+    start = catalog.catalog_start_time((now - timedelta(hours=6)).isoformat(), now)
+    skus = _flash_skus(0.45, effective=changed_at, history=[(0.30, start)])
+    prices, _ = catalog.fetch_catalog_prices(
+        api_key="k", service_names=["Vertex AI"], http_get=_vertex_http(skus, seen), start_time=start
+    )
+    assert any(f"startTime={start.replace(':', '%3A')}" in url for url in seen)
+    changes = catalog.apply_catalog_prices(db, prices, max_change=5, hold_change=0)
+    assert [(c["model"], c["effective_from"][:16], c["backdated"]) for c in changes] == [(FLASH, changed_at[:16], True)]
+
+    with sqlite3.connect(db) as conn:
+        cost = dict(conn.execute("SELECT turn_id, total_cost_usd FROM chatbot_turn_analytics").fetchall())
+        calls = dict(conn.execute("SELECT turn_id, cost_usd FROM chatbot_llm_call_analytics").fetchall())
+    assert calls[before] == pytest.approx(0.30) and cost[before] == pytest.approx(0.30)  # before the change
+    assert calls[after] == pytest.approx(0.45) and cost[after] == pytest.approx(0.45)  # re-costed
+    assert calls[dated] == pytest.approx(0.45) and cost[dated] == pytest.approx(0.45)
+
+
+def test_timeline_read_refused_falls_back_to_latest_prices(db):
+    from app.analytics.pricing import catalog
+
+    seen = []
+    prices, _ = catalog.fetch_catalog_prices(
+        api_key="k",
+        service_names=["Vertex AI"],
+        start_time="2026-12-15T00:00:00Z",
+        http_get=_vertex_http(_flash_skus(0.30, effective="2026-12-15T01:00:00Z"), seen, refuse_start_time=True),
+    )
+    assert dict(prices)[FLASH].input_uncached == pytest.approx(0.30)
+    assert dict(prices)[FLASH].effective_from is None  # undated: stored as "now"
+    assert any("startTime=" not in url and "/skus" in url for url in seen)
+
+
+def test_catalog_start_time_stays_inside_the_los_angeles_month():
+    from datetime import UTC, datetime
+
+    from app.analytics.pricing.catalog import catalog_start_time
+
+    now = datetime(2026, 12, 15, 21, 0, tzinfo=UTC)
+    assert catalog_start_time(None, now) is None
+    assert catalog_start_time("2026-12-15T15:00:00+00:00", now) == "2026-12-15T15:00:00Z"
+    # Last read in November: start at 1 Dec 00:00 Los Angeles (08:00 UTC).
+    assert catalog_start_time("2026-11-28T00:00:00+00:00", now) == "2026-12-01T08:00:00Z"
+    assert catalog_start_time("2026-12-16T00:00:00+00:00", now) is None
+
+
+def test_last_catalog_read_is_shared_through_the_database(db):
+    price_registry.set_state(db, "catalog_last_read_at", "2026-12-15T10:00:00+00:00")
+    assert price_registry.get_state(db, "catalog_last_read_at") == "2026-12-15T10:00:00+00:00"

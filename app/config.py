@@ -217,16 +217,17 @@ class Settings:
     pricing_catalog_services: list[str] = field(
         default_factory=lambda: _get_env_list("PRICING_CATALOG_SERVICES") or ["Vertex AI"]
     )
-    # How often to read the catalog. Google reprices every few months, sometimes with ~2 weeks'
-    # notice, so daily keeps the dashboard at most a day behind for a few small requests.
-    pricing_refresh_hours: float = float(_get_env("PRICING_REFRESH_HOURS") or "24")
+    # How often to read the catalog (a few small free requests). Each read asks for the price
+    # timeline since the last one, so a change is dated from when Google made it and the calls
+    # made since then are re-costed; reading every 6 h keeps the live dashboard close behind.
+    pricing_refresh_hours: float = float(_get_env("PRICING_REFRESH_HOURS") or "6")
     # Safety check: a catalog price more than this many times higher or lower than the stored
     # price is treated as a misread SKU and not stored (logged as an error). 0 = no check.
     pricing_catalog_max_change: float = float(_get_env("PRICING_CATALOG_MAX_CHANGE") or "5")
-    # A catalog price that moves more than this fraction (0.25 = 25%) from the price stored for
-    # the model is held, not applied: logged and listed on /pricing/status as held_catalog_prices
-    # until a person confirms it (POST /pricing/models). 0 = apply every change.
-    pricing_catalog_hold_change: float = float(_get_env("PRICING_CATALOG_HOLD_CHANGE") or "0.25")
+    # Optional: a catalog price that moves more than this fraction (0.25 = 25%) is held for a person
+    # to confirm (listed on /pricing/status as held_catalog_prices). Default 0: every real price
+    # change applies automatically; only misreads (cached > input > output, MAX_CHANGE) are held.
+    pricing_catalog_hold_change: float = float(_get_env("PRICING_CATALOG_HOLD_CHANGE") or "0")
 
     # Azure AD (Entra ID) sign-in verification for /auth/login. When tenant and
     # client id are set, a posted id_token is verified against Microsoft's keys.
