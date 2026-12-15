@@ -302,3 +302,75 @@ def test_api_key_is_sent_in_a_header_not_the_url():
 
     price_catalog.fetch_catalog_prices(api_key="secret-key", service_names=["Vertex AI"], http_get=http_get)
     assert all("secret-key" not in url and headers.get("X-Goog-Api-Key") == "secret-key" for url, headers in seen)
+
+
+# --------------------------------------------------------------------------- real Vertex AI catalog shapes
+# Descriptions and prices below are copied from the live Vertex AI billing service (Dec 2026).
+
+REAL_VERTEX_SKUS = [
+    # Pre-GA preview SKUs are still listed next to the GA ones, at different prices.
+    _sku(" Gemini 2.5 Flash Text Input - Predictions", 150),
+    _sku(" Gemini 2.5 Flash Text Output - Predictions", 600),
+    _sku(" Gemini 2.5 Flash Thinking Text Output - Predictions", 3500),
+    _sku(" Gemini 2.5 Flash Input Text Caching", 37),
+    _sku(" Gemini 2.5 Flash GA Text Input - Predictions", 300),
+    _sku(" Gemini 2.5 Flash GA Text Output - Predictions", 2500),
+    _sku(" Gemini 2.5 Flash GA Thinking Text Output - Predictions", 2500),
+    _sku(" Gemini 2.5 Flash GA Input Text Caching", 30),
+    _sku(" Gemini 2.5 Flash GA Text Input Priority (Long) - Predictions", 540),
+    _sku(" Gemini 2.5 Pro Text Input - Predictions", 1250),
+    _sku(" Gemini 2.5 Pro Text Input (Long) - Predictions", 2500),
+    _sku(" Gemini 2.5 Pro Text Output - Predictions", 10000),
+    _sku(" Gemini 2.5 Pro Text Output (Long) - Predictions", 15000),
+    _sku(" Gemini 2.5 Pro Thinking Text Output - Predictions", 10000),
+    _sku(" Gemini 2.5 Pro Input Text Caching", 125),
+    _sku(" Gemini 2.5 Pro Input Text Caching (Long)", 250),
+    _sku(" Gemini 2.5 Pro Input Text Caching Storage", 4500),
+    _sku(" Gemini 2.5 Pro Text Input Priority - Predictions", 2250),
+    # Gemini 3+: off-peak / deferred / regional / special-product variants side by side.
+    _sku("Gemini 3.8 Flash Global Text Input - Deferred Predictions", 750),
+    _sku("Gemini 3.8 Flash Global Text Input - Off-Peak Predictions", 750),
+    _sku("Gemini 3.8 Flash Regional Text Input - Predictions", 1650),
+    _sku("Gemini 3.8 Flash Global Text Input - Predictions", 1500),
+    _sku("Gemini 3.8 Flash Global Text Input Caching", 150),
+    _sku("Gemini 3.8 Flash Regional Text Output - Predictions", 8250),
+    _sku("Gemini 3.8 Flash Global Text Output - Predictions", 7500),
+    _sku("Gemini 3.8 Flash Cyber Global Text Input - Offpeak Predictions", 750),
+    _sku("CodeMender Gemini 3.8 Flash Global Text Output", 7500),
+    _sku("CodeMender Gemini 3.1 Pro Global Text Input", 2000),
+]
+
+
+def _real_prices():
+    return price_catalog.build_model_prices([p for p in map(price_catalog.parse_sku, REAL_VERTEX_SKUS) if p])
+
+
+def test_ga_skus_win_over_preview_skus_still_listed():
+    flash = _real_prices()["gemini-2.5-flash"]
+    assert (flash.input_uncached, flash.input_cached, flash.output) == pytest.approx((0.30, 0.03, 2.50))
+
+
+def test_real_25_pro_skus_match_the_bundled_vertex_price():
+    pro = _real_prices()["gemini-2.5-pro"]
+    assert (pro.input_uncached, pro.input_cached, pro.output) == pytest.approx((1.25, 0.125, 10.0))
+    assert (pro.long_input_uncached, pro.long_input_cached, pro.long_output) == pytest.approx((2.5, 0.25, 15.0))
+
+
+def test_global_standard_price_wins_over_offpeak_deferred_regional_and_special_products():
+    prices = _real_prices()
+    flash = prices["gemini-3.8-flash"]
+    assert (flash.input_uncached, flash.input_cached, flash.output) == pytest.approx((1.5, 0.15, 7.5))
+    assert "gemini-3.1-pro" not in prices  # only CodeMender SKUs: a different product
+
+
+def test_only_the_vertex_ai_service_is_read_not_similarly_named_ones():
+    services = [
+        {"name": "services/3AFC-B84F-8D20", "serviceId": "3AFC-B84F-8D20", "displayName": "Partner product and Vertex AI"},
+        {"name": "services/74B1-77CF-C302", "serviceId": "74B1-77CF-C302", "displayName": "Vertex AI Search"},
+        {"name": "services/C7E2-9256-1C43", "serviceId": "C7E2-9256-1C43", "displayName": "Vertex AI"},
+        {"name": "services/E5FE-878F-FECE", "serviceId": "E5FE-878F-FECE", "displayName": "Vertex AI Vision"},
+    ]
+    http_get, calls = _catalog(services, {"services/C7E2-9256-1C43": REAL_VERTEX_SKUS})
+    _, source = price_catalog.fetch_catalog_prices(api_key="k", service_names=["Vertex AI"], http_get=http_get)
+    assert source == "Cloud Billing Catalog: Vertex AI"
+    assert [u for u in calls if "/skus" in u] and all("C7E2-9256-1C43/skus" in u for u in calls if "/skus" in u)

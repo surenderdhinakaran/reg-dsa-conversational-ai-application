@@ -49,7 +49,9 @@ _MODEL_RE = re.compile(r"\bgemini[\s-]*(\d+(?:\.\d+)?)[\s-]*(flash[\s-]*lite|fla
 # SKUs that are not plain text-token prices for interactive calls.
 _SKIP_RE = re.compile(
     r"\b(image|images|audio|video|grounding|search|batch|tuning|tuned|storage|hour|priority|flex|"
-    r"live|embedding|provisioned|throughput|character|characters)\b",
+    r"live|embedding|provisioned|throughput|character|characters|"
+    # discounted / special-purpose variants of the same model (Vertex AI lists them side by side)
+    r"deferred|off[\s-]*peak|codemender|cyber)\b",
     re.IGNORECASE,
 )
 _CACHED_RE = re.compile(r"\b(cached|cache|caching)\b", re.IGNORECASE)
@@ -57,6 +59,9 @@ _LONG_RE = re.compile(r"(long[\s-]*context|long\b|>\s*200\s*k|over\s*200\s*k|200
 _INPUT_RE = re.compile(r"\binput\b", re.IGNORECASE)
 _OUTPUT_RE = re.compile(r"\b(output|thinking)\b", re.IGNORECASE)
 _TOKEN_UNITS = {"count", "token", "tokens", "1"}
+_GA_RE = re.compile(r"\bGA\b")
+_THINKING_RE = re.compile(r"\bthinking\b", re.IGNORECASE)
+_REGIONAL_RE = re.compile(r"\bregional\b", re.IGNORECASE)
 
 HttpGet = Callable[[str, Mapping[str, str]], Mapping[str, Any]]
 # [(model, price)] from fetch_catalog_prices; a {model: price} mapping is accepted too.
@@ -79,13 +84,13 @@ class CatalogAccessError(CatalogError):
 
 
 VERTEX_SERVICE_ID = "C7E2-9256-1C43"  # Cloud Billing service id of Vertex AI
-_VERTEX_NAME_RE = re.compile(r"vertex|agent platform", re.IGNORECASE)
+_VERTEX_NAME_RE = re.compile(r"vertex ai|gemini enterprise agent platform", re.IGNORECASE)
 
 
 def provider_for_service(service: Mapping[str, Any]) -> str:
     """google_vertex for the Vertex AI billing service, google for the Gemini API."""
     name = str(service.get("displayName") or "")
-    if service.get("serviceId") == VERTEX_SERVICE_ID or _VERTEX_NAME_RE.search(name):
+    if service.get("serviceId") == VERTEX_SERVICE_ID or _VERTEX_NAME_RE.fullmatch(name.strip()):
         return "google_vertex"
     return "google"
 
@@ -160,6 +165,26 @@ class SkuPrice:
     per_million: float
     description: str
 
+    @property
+    def preference(self) -> int:
+        """Which SKU wins when two describe the same price slot with different prices.
+
+        Vertex AI still lists pre-GA SKUs next to the current ones, e.g.
+        "Gemini 2.5 Flash Text Input - Predictions" ($0.15, preview) and
+        "Gemini 2.5 Flash GA Text Input - Predictions" ($0.30, billed today):
+        the GA SKU wins. Global-endpoint SKUs win over "Regional" ones. For output,
+        the thinking rate wins, since 2.5 models think by default (on GA SKUs the two
+        rates are the same).
+        """
+        score = 4 if _GA_RE.search(self.description) else 0
+        # The global endpoint price (what express-mode API keys use) over the regional
+        # endpoints' surcharge (1.1x for Gemini 3+).
+        if _REGIONAL_RE.search(self.description):
+            score -= 2
+        if self.kind == "output" and _THINKING_RE.search(self.description):
+            score += 1
+        return score
+
 
 def _money(unit_price: Mapping[str, Any] | None) -> float:
     unit_price = unit_price or {}
@@ -183,7 +208,8 @@ def _per_million_tokens(sku: Mapping[str, Any]) -> float | None:
     # rate is the tier with the highest start amount.
     rate = max(rates, key=lambda r: float(r.get("startUsageAmount") or 0))
     price_per_usage_unit = _money(rate.get("unitPrice"))
-    return price_per_usage_unit / factor * 1_000_000
+    # Rounded so float noise (0.049999999999999996) is not stored or seen as a price change.
+    return round(price_per_usage_unit / factor * 1_000_000, 9)
 
 
 def parse_sku(sku: Mapping[str, Any]) -> SkuPrice | None:
@@ -208,17 +234,21 @@ def parse_sku(sku: Mapping[str, Any]) -> SkuPrice | None:
 
 
 def build_model_prices(skus: Iterable[SkuPrice]) -> dict[str, ModelPrice]:
-    """Combine SKU prices into one ``ModelPrice`` per model. First SKU seen per slot wins."""
+    """Combine SKU prices into one ``ModelPrice`` per model.
+
+    Per price slot the most specific current SKU wins (see ``SkuPrice.preference``);
+    among equals, the first seen.
+    """
     slots: dict[str, dict[tuple[str, bool], SkuPrice]] = {}
     for sku in skus:
         per_model = slots.setdefault(sku.model, {})
         slot = (sku.kind, sku.long_context)
-        if slot in per_model:
-            if abs(per_model[slot].per_million - sku.per_million) > 1e-9:
+        kept = per_model.get(slot)
+        if kept is not None and sku.preference <= kept.preference:
+            if abs(kept.per_million - sku.per_million) > 1e-9:
                 logger.debug(
-                    "Pricing: ignoring duplicate SKU %r (%.4f) for %s %s; kept %r (%.4f)",
-                    sku.description, sku.per_million, sku.model, slot,
-                    per_model[slot].description, per_model[slot].per_million,
+                    "Pricing: ignoring SKU %r (%.4f) for %s %s; kept %r (%.4f)",
+                    sku.description, sku.per_million, sku.model, slot, kept.description, kept.per_million,
                 )
             continue
         per_model[slot] = sku
@@ -253,10 +283,8 @@ def _wanted(service: Mapping[str, Any], wanted: list[str]) -> int | None:
     for index, entry in enumerate(wanted):
         if entry in (name, service_id, f"services/{service_id}"):
             return index
-        if entry == "vertex ai" and provider_for_service(service) == "google_vertex" and (
-            service_id == VERTEX_SERVICE_ID.lower() or "vertex ai" in name
-        ):
-            return index  # the service was renamed but is still Vertex AI
+        if entry == "vertex ai" and service_id == VERTEX_SERVICE_ID.lower():
+            return index  # Vertex AI under a new display name (e.g. Gemini Enterprise Agent Platform)
     return None
 
 
