@@ -86,6 +86,7 @@ def test_fetch_catalog_pages_services_and_skus():
 
     def http_get(url, headers):
         calls.append(url)
+        assert headers.get("X-Goog-Api-Key") == "k"
         if "/services?" in url:
             return {"services": [{"name": "services/AAA", "displayName": "Gemini API"},
                                  {"name": "services/BBB", "displayName": "Cloud Storage"}]}
@@ -96,7 +97,8 @@ def test_fetch_catalog_pages_services_and_skus():
     prices, source = price_catalog.fetch_catalog_prices(api_key="k", service_names=["Gemini API"], http_get=http_get)
     assert "gemini-2.5-pro" in dict(prices) and source == "Cloud Billing Catalog: Gemini API"
     assert {p.provider for _, p in prices} == {"google"}
-    assert any("services/AAA/skus" in u and "currencyCode=USD" in u and "key=k" in u for u in calls)
+    assert any("services/AAA/skus" in u and "currencyCode=USD" in u for u in calls)
+    assert not any("key=" in u for u in calls)  # the key is sent in a header only
     assert not any("services/BBB" in u for u in calls)
 
 

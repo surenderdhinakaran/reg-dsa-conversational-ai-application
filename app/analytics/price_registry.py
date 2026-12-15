@@ -321,14 +321,33 @@ def delete_alias(db_path: str, alias: str) -> bool:
         conn.close()
 
 
+def _implausible(reference: Mapping[str, Any], candidate: PriceInput, max_change: float) -> str | None:
+    """Why ``candidate`` looks like a misread SKU compared with ``reference``, or None."""
+    if max_change <= 0:
+        return None
+    for label, col in (("input", "input_per_million"), ("output", "output_per_million")):
+        old, new = reference[col], getattr(candidate, col)
+        if old and new and not (1 / max_change <= new / old <= max_change):
+            return f"{label} {old} -> {new} per 1M is more than {max_change:g}x"
+    return None
+
+
 def record_catalog_prices(
-    db_path: str, prices: Mapping[str, ModelPrice] | Iterable[tuple[str, ModelPrice]]
+    db_path: str,
+    prices: Mapping[str, ModelPrice] | Iterable[tuple[str, ModelPrice]],
+    *,
+    max_change: float = 5.0,
 ) -> int:
     """Store catalog prices that differ from the latest catalog price of the same model and provider.
 
     Each change becomes a new version effective now, so calls made before it keep the
     price they were billed at. Several workers may run this at once: the check and the
     insert share one write transaction, so a change is stored once.
+
+    A price more than ``max_change`` times above or below the price stored for that
+    model and provider (catalog, else seed/manual) is not stored: a SKU Google
+    reworded can parse to a wrong number, and a wrong price would silently skew every
+    cost. It is logged as an error so a person can add it by hand if it is real.
     """
     items = list(prices.items()) if isinstance(prices, Mapping) else list(prices)
     conn = _connect(db_path)
@@ -359,6 +378,19 @@ def record_catalog_prices(
                 note="Cloud Billing Catalog",
             )
             if latest is not None and _same_rates(latest, candidate):
+                continue
+            reference = latest or conn.execute(
+                "SELECT * FROM llm_model_prices WHERE model = ? AND provider = ? AND effective_from <= ? "
+                "ORDER BY effective_from DESC LIMIT 1",
+                (name, provider, now),
+            ).fetchone()
+            problem = _implausible(reference, candidate, max_change) if reference is not None else None
+            if problem:
+                logger.error(
+                    "Pricing: ignored catalog price for %s %s (%s); check Google's pricing page and add it "
+                    "with POST /analytics/pricing/models if it is real",
+                    provider, name, problem,
+                )
                 continue
             if _insert(conn, _validate(candidate), source=SOURCE_CATALOG, created_by="catalog", ignore=True):
                 added += 1

@@ -203,7 +203,12 @@ class Settings:
     pricing_catalog_services: list[str] = field(
         default_factory=lambda: _get_env_list("PRICING_CATALOG_SERVICES") or ["Vertex AI"]
     )
-    pricing_refresh_hours: float = float(_get_env("PRICING_REFRESH_HOURS") or "12")
+    # How often to read the catalog. Google reprices every few months, sometimes with ~2 weeks'
+    # notice, so daily keeps the dashboard at most a day behind for a few small requests.
+    pricing_refresh_hours: float = float(_get_env("PRICING_REFRESH_HOURS") or "24")
+    # Safety check: a catalog price more than this many times higher or lower than the stored
+    # price is treated as a misread SKU and not stored (logged as an error). 0 = no check.
+    pricing_catalog_max_change: float = float(_get_env("PRICING_CATALOG_MAX_CHANGE") or "5")
 
     # Azure AD (Entra ID) sign-in verification for /auth/login. When tenant and
     # client id are set, a posted id_token is verified against Microsoft's keys.

@@ -98,22 +98,61 @@ restart.
 
 ### Automatic updates: setup
 
-Needed once per environment:
+The catalog has Google's public list prices, so no billing-account access is needed:
+only an API key for the Cloud Billing API.
 
-1. In the GCP project, enable the **Cloud Billing API** (`cloudbilling.googleapis.com`).
-2. Give the app credentials for it, either:
-   - an API key restricted to the Cloud Billing API, in `PRICING_CATALOG_API_KEY`; or
-   - Application Default Credentials, for example the VM's service account.
-   Catalog prices are public list prices, so no billing-account role is needed.
-3. Allow outbound HTTPS to `cloudbilling.googleapis.com`.
+1. **Pick a project.** In the Google Cloud console, select a project you own. It can
+   be the chatbot's project.
+2. **Enable the API.** Open *APIs & Services → Library*, search for **Cloud Billing
+   API**, and click **Enable**. With gcloud:
+   `gcloud services enable cloudbilling.googleapis.com --project=PROJECT_ID`
+3. **Create the key.** Open *APIs & Services → Credentials → Create credentials →
+   API key*.
+4. **Restrict the key.** Edit it and, under *API restrictions*, choose **Restrict key**
+   and **Cloud Billing API** only. Optionally, under *Application restrictions*, choose
+   **IP addresses** and add the server's outbound IP. Save. With gcloud, steps 3 and 4
+   are:
+   `gcloud services api-keys create --project=PROJECT_ID --display-name="chatbot pricing" --api-target=service=cloudbilling.googleapis.com`
+5. **Store it.** Add `PRICING_CATALOG_API_KEY=<key>` to the app's secret in AWS Secrets
+   Manager (`APP_SECRETS_NAME`) or to `.env`. Keep `PRICING_CATALOG_ENABLED=1`.
+6. **Dry-run.** Run `python scripts/check_price_catalog.py` on the server. It reads
+   the catalog with that key, prints the Vertex prices it found next to the bundled
+   defaults, and writes nothing. Exit code 0 means everything matched.
+7. **Restart the app.** The key is read at startup. Confirm with
+   `GET /analytics/pricing/status` that `catalog.last_success_at` is set and
+   `catalog.last_error` is empty.
 
-The Vertex express-mode key used for chat (`GOOGLE_API_KEY`) is usually restricted
-to Vertex AI and will be refused, so use a separate key.
+Notes:
 
-Check `GET /analytics/pricing/status` → `catalog.last_success_at` and
-`catalog.last_error`. Without access, the app logs one warning ("prices will not
-update automatically"), keeps using the seed and manual prices, and retries every
-`PRICING_REFRESH_HOURS`.
+- **Don't reuse the chat key.** The Vertex key used for chat (`GOOGLE_API_KEY`) is
+  usually restricted to Vertex AI and will be refused.
+- **Service account instead of a key.** Application Default Credentials, such as a
+  service account, also work, with no key needed.
+- **Network.** The server needs outbound HTTPS to `cloudbilling.googleapis.com`.
+- **Key handling.** The key is sent in the `X-Goog-Api-Key` header, never in the URL,
+  so it doesn't appear in proxy logs.
+
+**How often it checks.** Every `PRICING_REFRESH_HOURS`, 24 by default. Google
+reprices Vertex models every few months, sometimes with about two weeks' notice, so a
+daily check keeps the dashboard at most a day behind for a few small requests.
+Checking monthly could leave costs wrong for weeks. A change is stored effective from
+the moment it is seen. To record a known future change with its exact date, add it
+in advance (see below).
+
+**Safety check.** A catalog price more than `PRICING_CATALOG_MAX_CHANGE` times (default
+5) above or below the stored price is not stored. It is logged as an error, since it
+is almost certainly a SKU that Google reworded and that was parsed wrong. If it's a
+real change, add it by hand.
+
+**Without access.** The app logs one warning ("prices will not update
+automatically"), keeps using the seed and manual prices, and retries every
+`PRICING_REFRESH_HOURS`. To skip automatic updates completely, set
+`PRICING_CATALOG_ENABLED=0`.
+
+**Bundled default prices** are in `app/analytics/default_model_prices.json`. They are
+inserted once into `llm_model_prices` with source `seed`. To change a default in
+code, add a new entry with a later `effective_from` rather than editing a number, so
+past costs stay as billed.
 
 ## Vertex AI vs the Gemini Developer API
 

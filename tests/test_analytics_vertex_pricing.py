@@ -277,3 +277,28 @@ def test_gemini_tool_use_tokens_count_as_input():
 )
 def test_normalize_service_tier(service_tier, traffic_type, expected):
     assert normalize_service_tier(service_tier, traffic_type) == expected
+
+
+def test_misread_catalog_price_is_not_stored(seeded, caplog):
+    """A reworded SKU parsing to 10x the price must not skew every cost."""
+    with caplog.at_level(logging.ERROR, logger="app.analytics.price_registry"):
+        stored = record_catalog_prices(seeded, [("gemini-2.5-pro", ModelPrice(1.25, 0.125, 100.0, provider=VERTEX))])
+    assert stored == 0 and "ignored catalog price for google_vertex gemini-2.5-pro" in caplog.text
+    # A real-sized change (here +20%) is stored; the check can be turned off.
+    assert record_catalog_prices(seeded, [("gemini-2.5-pro", ModelPrice(1.5, 0.15, 12.0, provider=VERTEX))]) == 1
+    assert record_catalog_prices(
+        seeded, [("gemini-2.5-pro", ModelPrice(15.0, 1.5, 120.0, provider=VERTEX))], max_change=0
+    ) == 1
+
+
+def test_api_key_is_sent_in_a_header_not_the_url():
+    seen = []
+
+    def http_get(url, headers):
+        seen.append((url, dict(headers)))
+        if "/services?" in url:
+            return {"services": [{"name": "services/C7E2-9256-1C43", "serviceId": "C7E2-9256-1C43", "displayName": "Vertex AI"}]}
+        return {"skus": VERTEX_SKUS}
+
+    price_catalog.fetch_catalog_prices(api_key="secret-key", service_names=["Vertex AI"], http_get=http_get)
+    assert all("secret-key" not in url and headers.get("X-Goog-Api-Key") == "secret-key" for url, headers in seen)

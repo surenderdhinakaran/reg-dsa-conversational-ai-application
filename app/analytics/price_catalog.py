@@ -99,7 +99,7 @@ def _default_http_get(url: str, headers: Mapping[str, str]) -> Mapping[str, Any]
         with urllib.request.urlopen(request, timeout=30) as response:  # noqa: S310 - fixed https host
             return json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
-        body = exc.read().decode("utf-8", "replace")[:300]
+        body = " ".join(exc.read().decode("utf-8", "replace").split())[:300]
         error = CatalogAccessError if exc.code in (400, 401, 403) else CatalogError
         raise error(f"Catalog API HTTP {exc.code}: {body}") from exc
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
@@ -107,9 +107,12 @@ def _default_http_get(url: str, headers: Mapping[str, str]) -> Mapping[str, Any]
 
 
 def _auth(api_key: str | None) -> tuple[dict[str, str], dict[str, str]]:
-    """(extra query params, headers): an API key, else Application Default Credentials."""
+    """(extra query params, headers): an API key, else Application Default Credentials.
+
+    The key goes in a header, not the URL, so it never appears in proxy or access logs.
+    """
     if api_key:
-        return {"key": api_key}, {}
+        return {}, {"X-Goog-Api-Key": api_key}
     try:
         import google.auth
         import google.auth.transport.requests
@@ -401,7 +404,10 @@ def start_default_refresher() -> PriceRefresher | None:
 
             def store(prices: CatalogPrices, source: str) -> None:
                 if settings.pricing_registry_enabled:
-                    if record_catalog_prices(settings.chat_history_db, _pairs(prices)):
+                    stored = record_catalog_prices(
+                        settings.chat_history_db, _pairs(prices), max_change=settings.pricing_catalog_max_change
+                    )
+                    if stored:
                         sync = default_sync()
                         if sync is not None:
                             sync.sync_once(force=True)  # reload now and reprice unpriced calls
