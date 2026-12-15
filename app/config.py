@@ -198,6 +198,13 @@ class Settings:
     # API key allowed to call the Cloud Billing API (cloudbilling.googleapis.com).
     # Empty = Application Default Credentials (e.g. the VM's service account).
     pricing_catalog_api_key: str = _get_env("PRICING_CATALOG_API_KEY", "")
+    # A file holding just the key, re-read every few minutes so a key added after
+    # deployment works without a restart. Default: next to CHAT_HISTORY_DB (data volume).
+    pricing_catalog_api_key_file: str = _get_env("PRICING_CATALOG_API_KEY_FILE", "") or str(
+        Path(_get_env("CHAT_HISTORY_DB", "data/chat_history.db")).resolve().parent / "pricing_catalog_api_key"
+    )
+    # How often to look for a new/changed key (local read only; no network without a key).
+    pricing_catalog_key_check_seconds: float = float(_get_env("PRICING_CATALOG_KEY_CHECK_SECONDS") or "300")
     # Billing services to read (display name or service id). "Vertex AI" prices are stored
     # as provider google_vertex, "Gemini API" prices as provider google.
     pricing_catalog_services: list[str] = field(

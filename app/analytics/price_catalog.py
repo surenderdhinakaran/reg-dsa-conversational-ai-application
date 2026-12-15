@@ -23,16 +23,20 @@ SKUs stop matching keeps its last stored price (seed, catalog or manual).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import os
 import re
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 from .pricing import ModelPrice, install_prices, note_refresh_attempt
@@ -329,7 +333,12 @@ def fetch_catalog_prices(
 
 
 class PriceRefresher:
-    """Daemon thread: load prices now, refresh daily, back off on failure."""
+    """Daemon thread: load prices now, refresh daily, back off on failure.
+
+    With ``key_source`` it also re-reads the API key every ``tick_seconds`` (a local
+    read, no network) and fetches at once when a key appears or changes, so a key
+    added after deployment works within minutes, without a restart.
+    """
 
     def __init__(
         self,
@@ -338,10 +347,16 @@ class PriceRefresher:
         refresh_seconds: float = 24 * 3600,
         initial_retry_seconds: float = 60,
         max_retry_seconds: float = 3600,
+        access_retry_seconds: float = 3600,
+        tick_seconds: float = 300,
+        key_source: Callable[[], str | None] | None = None,
         on_success: Callable[[], None] | None = None,
         on_prices: Callable[[CatalogPrices, str], None] | None = None,
     ) -> None:
         self._fetch = fetch
+        self._access_retry = access_retry_seconds
+        self._tick = tick_seconds
+        self._key_source = key_source
         self._refresh_seconds = refresh_seconds
         self._initial_retry = initial_retry_seconds
         self._max_retry = max_retry_seconds
@@ -373,9 +388,11 @@ class PriceRefresher:
             elif self.last_failure_permanent:
                 self._access_warned = True
                 logger.warning(
-                    "Pricing: cannot read Google's price catalog, so prices will not update automatically; "
-                    "stored (seed/manual) prices stay in use. Retrying every %.0f h. %s",
-                    self._refresh_seconds / 3600, message,
+                    "Pricing: cannot read Google's price catalog yet, so the stored (seed/manual) prices "
+                    "stay in use. A new or changed API key is picked up within %s; otherwise retrying "
+                    "every %.0f h. %s",
+                    f"{self._tick / 60:.0f} min" if self._tick >= 60 else f"{self._tick:.0f} s",
+                    self._access_retry / 3600, message,
                 )
             else:
                 logger.warning("Pricing: refresh failed, keeping previous prices: %s", message)
@@ -398,20 +415,78 @@ class PriceRefresher:
                 logger.exception("Pricing: post-refresh repricing failed")
         return True
 
+    def _key_fingerprint(self) -> str | None:
+        if self._key_source is None:
+            return None
+        try:
+            key = self._key_source()
+        except Exception:
+            logger.debug("Pricing: could not read the catalog API key", exc_info=True)
+            return None
+        return hashlib.sha256(key.encode()).hexdigest() if key else None
+
     def _run(self) -> None:
         retry = self._initial_retry
+        next_due = 0.0  # time.monotonic() of the next fetch; 0 = now
+        last_key = self._key_fingerprint()
         while not self._stop.is_set():
-            if self.refresh_once():
-                retry = self._initial_retry
-                wait = self._refresh_seconds
-            elif self.last_failure_permanent:
-                wait = self._refresh_seconds  # retrying sooner cannot fix missing access
-            else:
-                wait = retry
-                retry = min(retry * 2, self._max_retry)
-            next_at = (datetime.now(UTC) + timedelta(seconds=wait)).isoformat()
-            note_refresh_attempt(error=None, next_refresh_at=next_at)
-            self._stop.wait(wait)
+            key = self._key_fingerprint()
+            if key != last_key:
+                last_key, next_due, retry = key, 0.0, self._initial_retry
+                if key:
+                    logger.info("Pricing: catalog API key added or changed; reading Google's prices now")
+            if time.monotonic() >= next_due:
+                if self.refresh_once():
+                    retry = self._initial_retry
+                    wait = self._refresh_seconds
+                elif self.last_failure_permanent:
+                    wait = self._access_retry  # a new key is still picked up at the next tick
+                else:
+                    wait = retry
+                    retry = min(retry * 2, self._max_retry)
+                next_due = time.monotonic() + wait
+                next_at = (datetime.now(UTC) + timedelta(seconds=wait)).isoformat()
+                note_refresh_attempt(error=None, next_refresh_at=next_at)
+            self._stop.wait(max(0.0, min(self._tick, next_due - time.monotonic())))
+
+
+def _read_env_file(path: Path) -> str | None:
+    """PRICING_CATALOG_API_KEY from a .env-style file, or None."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    value = None
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("export "):
+            line = line[7:].lstrip()
+        if line.startswith("PRICING_CATALOG_API_KEY="):
+            value = line.split("=", 1)[1].split(" #", 1)[0].strip().strip("'\"")
+    return value or None
+
+
+def resolve_api_key() -> str | None:
+    """The Cloud Billing API key, read fresh each time (cheap, local, no network).
+
+    Checked in order, so a key added after deployment is found without a restart:
+    1. the key file ``PRICING_CATALOG_API_KEY_FILE`` (default: ``pricing_catalog_api_key``
+       next to the chat history database, on the mounted data volume);
+    2. the env file the app was started with (``APP_ENV_FILE``, else ``.env``), re-read;
+    3. ``PRICING_CATALOG_API_KEY`` from the environment at startup.
+    """
+    from ..config import settings
+
+    key_file = Path(settings.pricing_catalog_api_key_file) if settings.pricing_catalog_api_key_file else None
+    if key_file is not None:
+        try:
+            value = key_file.read_text(encoding="utf-8").strip()
+            if value:
+                return value
+        except OSError:
+            pass
+    env_file = Path(os.getenv("APP_ENV_FILE", "").strip() or ".env")
+    return _read_env_file(env_file) or settings.pricing_catalog_api_key or None
 
 
 _refresher: PriceRefresher | None = None
@@ -434,7 +509,7 @@ def start_default_refresher() -> PriceRefresher | None:
 
             def fetch() -> tuple[CatalogPrices, str]:
                 return fetch_catalog_prices(
-                    api_key=settings.pricing_catalog_api_key or None,
+                    api_key=resolve_api_key(),
                     service_names=settings.pricing_catalog_services,
                 )
 
@@ -453,6 +528,8 @@ def start_default_refresher() -> PriceRefresher | None:
             _refresher = PriceRefresher(
                 fetch=fetch,
                 refresh_seconds=max(1.0, settings.pricing_refresh_hours) * 3600,
+                tick_seconds=max(10.0, settings.pricing_catalog_key_check_seconds),
+                key_source=resolve_api_key,
                 on_prices=store,
             )
             _refresher.start()

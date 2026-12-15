@@ -205,7 +205,7 @@ def test_missing_credentials_warn_once_and_wait_the_full_interval(caplog):
         assert refresher.refresh_once() is False
         assert refresher.refresh_once() is False
     assert refresher.last_failure_permanent
-    assert caplog.text.count("prices will not update automatically") == 1
+    assert caplog.text.count("cannot read Google's price catalog yet") == 1
 
 
 def test_http_auth_errors_are_permanent():
@@ -374,3 +374,50 @@ def test_only_the_vertex_ai_service_is_read_not_similarly_named_ones():
     _, source = price_catalog.fetch_catalog_prices(api_key="k", service_names=["Vertex AI"], http_get=http_get)
     assert source == "Cloud Billing Catalog: Vertex AI"
     assert [u for u in calls if "/skus" in u] and all("C7E2-9256-1C43/skus" in u for u in calls if "/skus" in u)
+
+
+# --------------------------------------------------------------------------- key added after deployment
+
+
+def test_key_is_read_fresh_from_key_file_then_env_file(tmp_path, monkeypatch):
+    import dataclasses
+
+    from app import config
+
+    key_file, env_file = tmp_path / "pricing_catalog_api_key", tmp_path / ".env"
+    monkeypatch.setattr(config, "settings", dataclasses.replace(
+        config.settings, pricing_catalog_api_key_file=str(key_file), pricing_catalog_api_key=""
+    ))
+    monkeypatch.setenv("APP_ENV_FILE", str(env_file))
+    assert price_catalog.resolve_api_key() is None
+    env_file.write_text("OTHER=1\nexport PRICING_CATALOG_API_KEY='from-env-file'  # billing\n")
+    assert price_catalog.resolve_api_key() == "from-env-file"  # no restart needed
+    key_file.write_text("from-key-file\n")
+    assert price_catalog.resolve_api_key() == "from-key-file"
+
+
+def test_refresher_fetches_as_soon_as_a_key_appears():
+    import threading
+    import time as _time
+
+    key = {"value": None}
+    fetched = threading.Event()
+
+    def fetch():
+        if not key["value"]:
+            raise price_catalog.CatalogAccessError("no key")
+        fetched.set()
+        return [], "test"
+
+    refresher = price_catalog.PriceRefresher(
+        fetch=fetch, refresh_seconds=3600, access_retry_seconds=3600, tick_seconds=0.05,
+        key_source=lambda: key["value"], on_prices=lambda prices, source: None,
+    )
+    refresher.start()
+    try:
+        _time.sleep(0.2)
+        assert not fetched.is_set()  # no key: waits (an hour) instead of hammering the API
+        key["value"] = "new-key"
+        assert fetched.wait(2)  # picked up at the next tick, not after the hour
+    finally:
+        refresher.stop()

@@ -115,7 +115,13 @@ fi
 run_args=(run -d --name "$CONTAINER" --network host --restart unless-stopped
           --stop-timeout "$STOP_TIMEOUT" -v "$DATA_DIR:/app/data")
 if [ -d "$CREDENTIALS_DIR" ]; then run_args+=(-v "$CREDENTIALS_DIR:/app/credentials:ro"); fi
-if [ -n "$ENV_FILE" ]; then run_args+=(--env-file "$ENV_FILE"); fi
+if [ -n "$ENV_FILE" ]; then
+    run_args+=(--env-file "$ENV_FILE")
+    # Also mount it read-only so settings the app re-reads at runtime (the Cloud Billing
+    # API key for automatic price updates) apply within minutes after editing .env,
+    # without recreating the container.
+    run_args+=(-v "$(cd "$(dirname "$ENV_FILE")" && pwd)/$(basename "$ENV_FILE"):/app/.env:ro")
+fi
 if [ -n "$APP_SECRETS_NAME" ]; then run_args+=(-e "APP_SECRETS_NAME=$APP_SECRETS_NAME"); fi
 # shellcheck disable=SC2206
 if [ -n "$EXTRA_RUN_ARGS" ]; then run_args+=($EXTRA_RUN_ARGS); fi
