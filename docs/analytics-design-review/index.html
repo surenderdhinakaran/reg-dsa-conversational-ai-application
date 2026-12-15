@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Analytics cost tracking review</title>
+<meta name="claude:search" content="A design review of LLM cost tracking for a chatbot's usage analytics dashboard: why costs showed zero, the approach taken, decisions with the alternatives rejected, load per request, how it was verified, risks, rollout and a guide to reviewing the code. Like an engineering design doc or RFC for a pull request.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,400;100..125,600;100..125,800&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0e0e0e);--ink:light-dark(#111111,#f2f2f2);--grey:light-dark(#5c5c5c,#a8a8a8);--rule:light-dark(#d9d9d9,#333333);--soft:light-dark(#f4f4f4,#1a1a1a);--red:light-dark(#e4002b,#ff4d6a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Archivo,system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,56px);padding-left:max(5vw,16px);padding-right:max(5vw,16px);border-top:6px solid var(--ink)}
+.in{max-width:1240px;margin:0 auto}
+h1,h2{font-weight:800;font-stretch:112%;line-height:1.05;margin:0 0 .5em}
+h1{font-size:clamp(32px,5vw,52px);max-width:22ch}
+h2{font-size:clamp(26px,3.2vw,36px)}
+h3{font-size:18px;font-weight:600;margin:1.1em 0 .3em}
+p{max-width:70ch;margin:0 0 1em}
+.lead{font-size:clamp(17px,1.6vw,20px);max-width:64ch}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));gap:20px;margin:28px 0 8px}
+.figs b{display:block;font-size:clamp(38px,5vw,60px);font-weight:800;font-stretch:112%;line-height:1}
+.figs div:first-child b{color:var(--red)}
+.figs span{display:block;color:var(--grey);font-size:15px;margin-top:6px;max-width:30ch}
+nav.scroll{display:flex;gap:6px;padding:12px max(5vw,16px);border-top:1px solid var(--rule)}
+nav a{flex:none;color:var(--ink);text-decoration:none;padding:10px 12px;font-size:14px;font-weight:600;border-bottom:3px solid transparent}
+nav a:hover{border-color:var(--red)}
+a:focus-visible,button:focus-visible{outline:3px solid var(--red);outline-offset:2px}
+figure{margin:28px 0 0}
+svg.dg{width:100%;height:auto;display:block;color:var(--ink)}
+figcaption{font-size:14px;color:var(--grey);margin-top:10px;max-width:80ch}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:20px 48px}
+.side{display:grid;grid-template-columns:minmax(0,1fr);gap:0}
+.dec{display:grid;grid-template-columns:minmax(0,180px) minmax(0,1fr);gap:8px 32px;padding:20px 0;border-bottom:1px solid var(--rule)}
+.dec:first-of-type{border-top:1px solid var(--rule)}
+.dec h3{margin:0;font-size:19px}
+.dec p{margin:.2em 0}
+.dec .no{color:var(--grey)}
+.dec .no b{color:var(--ink)}
+@media(max-width:700px){.dec{grid-template-columns:minmax(0,1fr)}}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:10px;border-bottom:1px solid var(--rule);vertical-align:top}
+th{font-weight:600;border-bottom:2px solid var(--ink)}
+code{font:14px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--soft);padding:1px 5px;border-radius:3px;overflow-wrap:anywhere}
+.load{display:grid;gap:10px;margin-top:12px}
+.load div{display:grid;grid-template-columns:minmax(0,220px) minmax(0,1fr);gap:16px;align-items:center}
+.load div{padding:12px 0;border-bottom:1px solid var(--rule)}
+.load small{display:block;color:var(--grey);font-size:15px}
+@media(max-width:600px){.load div{grid-template-columns:minmax(0,1fr);gap:4px}}
+ul,ol{padding-left:1.2em;max-width:74ch}li{margin:.35em 0}
+.ok{color:var(--grey)}
+.ask{background:var(--soft)}
+.ask ol li{margin:.7em 0}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--rule)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;font-weight:600}.stack td:empty{display:none}}
+</style><script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<header class="band" style="border-top-width:10px"><div class="in">
+<h1>LLM cost on the dashboard is now correct, and stays correct when prices change</h1>
+<p class="lead">The deployed dashboard showed $0 for every conversation. This change prices each Gemini call on the model that actually answered, keeps Google's prices in a dated table that updates itself daily, and fills in old $0 rows automatically. Chat latency is unchanged: pricing a call is an in-memory lookup.</p>
+<div class="figs">
+<div><b>0</b><span>unpriced calls left after a 4-worker rehearsal on a copy of $0 data</span></div>
+<div><b>336</b><span>tests passing on Python 3.11 and 3.13</span></div>
+<div><b>0</b><span>database queries per chat to price a call</span></div>
+<div><b>15</b><span>existing dashboard endpoints kept; 7 pricing endpoints added</span></div>
+</div>
+
+<figure>
+<svg class="dg" viewBox="0 0 1000 290" role="img" aria-label="Before: the price book was filled only from Google's catalog, which the VM could not reach, so every call was stored at zero dollars. After: prices live in a dated database table fed by bundled defaults, Google's catalog daily and manual entries; each worker loads them into memory every 60 seconds, calls are priced from memory, and repricing fills in any call stored at zero.">
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+<marker id="r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#e4002b"/></marker></defs>
+<g font-family="Archivo,sans-serif" fill="currentColor" text-anchor="middle">
+<text x="20" y="18" text-anchor="start" font-size="15" font-weight="800">Before</text>
+<text x="530" y="18" text-anchor="start" font-size="15" font-weight="800">After</text>
+<line x1="500" y1="10" x2="500" y2="280" stroke="currentColor" stroke-opacity=".25"/>
+<g fill="none" stroke="currentColor" stroke-width="1.6">
+<rect x="20" y="40" width="130" height="64"/><rect x="180" y="40" width="130" height="64"/><rect x="340" y="40" width="130" height="64" stroke="#e4002b" stroke-width="2.6"/>
+<rect x="180" y="190" width="130" height="64"/>
+<rect x="530" y="40" width="130" height="64"/><rect x="690" y="40" width="130" height="64"/><rect x="850" y="40" width="130" height="64" stroke-width="2.6"/>
+<rect x="530" y="190" width="130" height="64"/><rect x="690" y="190" width="130" height="64"/><rect x="850" y="190" width="130" height="64"/>
+<g marker-end="url(#a)">
+<line x1="150" y1="72" x2="178" y2="72"/><line x1="310" y1="72" x2="338" y2="72"/>
+<line x1="660" y1="72" x2="688" y2="72"/><line x1="820" y1="72" x2="848" y2="72"/>
+<line x1="660" y1="222" x2="688" y2="222"/><line x1="755" y1="190" x2="755" y2="106"/><line x1="820" y1="222" x2="848" y2="222"/><line x1="915" y1="190" x2="915" y2="106"/>
+</g>
+<line x1="245" y1="190" x2="245" y2="106" stroke="#e4002b" stroke-dasharray="5 5" marker-end="url(#r)"/>
+</g>
+<g font-size="13.5" font-weight="600">
+<text x="85" y="70">Gemini call</text><text x="245" y="70">Price book</text><text x="405" y="70" fill="#e4002b">Stored $0</text>
+<text x="245" y="220">Google catalog</text>
+<text x="595" y="70">Gemini call</text><text x="755" y="70">Price book</text><text x="915" y="70">Cost stored</text>
+<text x="595" y="220">Seed, catalog,</text><text x="755" y="220">llm_model_prices</text><text x="915" y="220">Repricing</text>
+</g>
+<g font-size="11.5" opacity=".75">
+<text x="85" y="88">tokens + model</text><text x="245" y="88">memory, empty</text><text x="405" y="88">priced = 0</text>
+<text x="245" y="238">no access on VM</text>
+<text x="595" y="88">tokens + model</text><text x="755" y="88">in memory</text><text x="915" y="88">with price_id</text>
+<text x="595" y="238">manual</text><text x="755" y="238">dated versions</text><text x="915" y="238">fills $0 rows</text>
+</g>
+<g font-size="11">
+<text x="263" y="152" text-anchor="start" fill="#e4002b">never filled</text>
+<text x="763" y="152" text-anchor="start">every 60 s</text>
+<text x="923" y="152" text-anchor="start">updates</text>
+</g></g>
+</svg>
+<figcaption>The difference is where prices live. Before, they existed only in memory and only if the VM could reach Google's price API. After, they are stored in the database with history, and memory is a cache of that table.</figcaption>
+</figure>
+</div></header>
+
+<nav class="scroll" aria-label="Sections">
+<a href="#problem">Problem</a><a href="#goals">Requirements</a><a href="#decisions">Decisions</a><a href="#load">Load</a><a href="#verified">Verification</a><a href="#risks">Risks</a><a href="#rollout">Rollout</a><a href="#review">Reviewing the code</a><a href="#questions">Your input</a>
+</nav>
+
+<section class="band" id="problem"><div class="in cols">
+<div>
+<h2>The problem</h2>
+<p>The dashboard was deployed on the client VM and worked, except that LLM cost was $0 everywhere.</p>
+<h3>Root cause</h3>
+<p>Prices were held only in memory and came only from Google's Cloud Billing Catalog API. The VM has no credentials for that API, so the price book stayed empty and every call was stored as unpriced at $0. Nothing was kept on disk, so there was no fallback and no record of which price was used.</p>
+</div>
+<div>
+<h3>Also missing</h3>
+<ul>
+<li><b>Which model answered.</b> Google can serve a request on a different model than the one requested (a reroute), and cost must follow the answering model. The old code kept a model per step, not per call.</li>
+<li><b>Which billing route.</b> Our key goes to Vertex AI (express mode), which Google prices separately from the Gemini Developer API. The old catalog read preferred Gemini API prices.</li>
+<li><b>Fixing the past.</b> Rows already stored at $0 had no way to get a cost.</li>
+</ul>
+</div>
+</div></section>
+
+<section class="band" id="goals"><div class="in">
+<h2>Requirements</h2>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Requirement</th><th>How it is met</th></tr></thead>
+<tbody>
+<tr><td>Correct cost for every call</td><td>Cost from stored list prices, per provider; bundled defaults mean a price always exists for our models</td></tr>
+<tr><td>Cost follows the answering model</td><td>Each call stores requested, responding and billed model; billed = responding when Google reports it</td></tr>
+<tr><td>Prices update without a code change</td><td>Daily read of Google's Cloud Billing Catalog; a change becomes a new dated version</td></tr>
+<tr><td>Catalog key can be added after deploy</td><td>Key re-read from <code>.env</code> or a key file every 5 minutes; no restart</td></tr>
+<tr><td>Old $0 rows fixed</td><td>Calls rebuilt from existing step data on first start, then repriced automatically</td></tr>
+<tr><td>Works if the model changes</td><td>Provider-agnostic: tokens and model name are read from any provider's response</td></tr>
+<tr><td>No impact on chat</td><td>Pricing is a memory lookup; writes happen on a background thread</td></tr>
+</tbody></table></div>
+</div></section>
+
+<section class="band" id="decisions"><div class="in">
+<h2>Decisions and the alternatives rejected</h2>
+<div class="side">
+<div class="dec"><h3>Where prices come from</h3><div><p>Three sources in one table, by priority: <b>manual</b> (admin API, for contract rates) over <b>catalog</b> (Google's official API, daily) over <b>seed</b> (bundled JSON).</p>
+<p class="no"><b>Rejected:</b> cost in the response (Gemini returns tokens and model, never a price). A hard-coded JSON only (needs a redeploy at each price change). The <code>genai-prices</code> library (tried first; community-maintained and updated by package upgrade, so prices lag). Catalog only, in memory (the cause of the $0 bug).</p></div></div>
+<div class="dec"><h3>Prices are versioned, never edited</h3><div><p>A change is a new row with <code>effective_from</code>. A call is priced with the version in effect when it ran, and stores the <code>price_id</code> it used.</p>
+<p class="no"><b>Rejected:</b> updating prices in place, which would silently change historical cost and make numbers impossible to audit.</p></div></div>
+<div class="dec"><h3>Cost stored at write time</h3><div><p>Each call row stores its cost and the rates used. Only calls that could not be priced are recomputed later, guarded by <code>WHERE priced = 0</code> so concurrent workers price each call once.</p>
+<p class="no"><b>Rejected:</b> computing cost in every dashboard query (slower, and harder to keep history right).</p></div></div>
+<div class="dec"><h3>In-memory price book per worker</h3><div><p>Each worker loads the table into memory and checks a cheap fingerprint every 60 s, reloading only on change.</p>
+<p class="no"><b>Rejected:</b> a database read per call (adds load and contends with the writer). A shared cache like Redis (another dependency for a few dozen rows).</p></div></div>
+<div class="dec"><h3>Stored per provider</h3><div><p>Prices are keyed by model and provider: <code>google_vertex</code> for our key, <code>google</code> for the Gemini Developer API.</p>
+<p class="no"><b>Rejected:</b> one price per model name, which picks the wrong rate when the same model is sold at different prices.</p></div></div>
+<div class="dec"><h3>SQLite next to chat history</h3><div><p>Three new tables in the existing <code>chat_history.db</code> on the mounted volume, WAL mode, created at startup.</p>
+<p class="no"><b>Rejected:</b> a separate database server, or Langfuse (it fixes cost at ingestion so it cannot repair old rows, sends client data to a third party or needs ClickHouse, Postgres, Redis and S3 to self-host, and holds none of the business fields the dashboard filters on).</p></div></div>
+<div class="dec"><h3>Writes off the request path</h3><div><p>The tracker keeps the turn in memory; a background thread writes it. Finished steps are journaled to disk first, so a crash loses nothing.</p>
+<p class="no"><b>Rejected:</b> writing inside the request, which adds database time to every answer.</p></div></div>
+</div>
+</div></section>
+
+<section class="band" id="load"><div class="in cols">
+<div>
+<h2>Load it adds</h2>
+<p>Nothing here scales with chat traffic except the one write per question that already existed.</p>
+</div>
+<div class="load" id="loadrows"></div>
+</div></section>
+
+<section class="band" id="verified"><div class="in">
+<h2>How it was verified</h2>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Check</th><th>Result</th></tr></thead>
+<tbody id="checks"></tbody></table></div>
+<p class="ok" style="margin-top:14px">Three tests fail on <code>main</code> too and are unrelated to analytics: two in <code>test_graph_filters</code> and one in <code>test_schema_columns</code>.</p>
+</div></section>
+
+<section class="band" id="risks"><div class="in cols">
+<div>
+<h2>Risks and limits</h2>
+<ul>
+<li><b>List price, not the invoice.</b> Costs use Google's public prices. Discounts or committed-use rates need a manual price.</li>
+<li><b>Catalog parsing.</b> Google's SKUs are matched from their descriptions. If Google renames them, the read finds nothing new and the stored prices stay in use. A price more than 5× off the stored one is rejected as a misread.</li>
+<li><b>One VM.</b> SQLite suits one host. Several hosts would need a shared database.</li>
+</ul>
+</div>
+<div>
+<ul style="margin-top:2.6em">
+<li><b>Up to 60 s</b> for a new price to reach every worker.</li>
+<li><b>Key from Secrets Manager</b> is read at startup only. The <code>.env</code> file or key file are re-read without a restart.</li>
+<li><b>Token-based charges only.</b> Non-token charges (for example grounding with search) are not counted. The chatbot does not use them today.</li>
+</ul>
+</div>
+</div></section>
+
+<section class="band" id="rollout"><div class="in cols">
+<div>
+<h2>Rollout</h2>
+<ol>
+<li>Back up <code>data/history/chat_history.db</code>.</li>
+<li>Deploy the image. Tables are created and old calls rebuilt at startup; no manual SQL.</li>
+<li>Check the logs for <code>Repricing: priced N calls</code> and the dashboard for 0 unpriced calls.</li>
+<li>Add the client's Cloud Billing key when available; it is picked up within 5 minutes.</li>
+</ol>
+</div>
+<div>
+<h3>Rollback</h3>
+<p>Redeploy the previous image. The existing turn and step tables keep their columns; the old code ignores the three new tables, and costs already filled in stay. The backup covers anything else.</p>
+<h3>Settings</h3>
+<p>All new settings have defaults; the only one to set later is <code>PRICING_CATALOG_API_KEY</code>.</p>
+</div>
+</div></section>
+
+<section class="band" id="review"><div class="in">
+<h2>Reviewing the code</h2>
+<p>Branch <code>claude/fervent-allen-n7wojn</code>, 13 commits. The last refactor commit (<code>5db8fb1</code>) only moves code; the API definition is byte-identical before and after it. Suggested reading order:</p>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Order</th><th>File</th><th>What to look for</th></tr></thead>
+<tbody id="files"></tbody></table></div>
+<p style="margin-top:14px">Design notes: <code>USAGE_COST_TRACKING.md</code>. Code tour: <code>docs/analytics-walkthrough/index.html</code>.</p>
+</div></section>
+
+<section class="band ask" id="questions"><div class="in">
+<h2>Where I would value your view</h2>
+<ol>
+<li><b>SQLite on one VM.</b> Fine for now; at what point should analytics move to a shared database?</li>
+<li><b>List prices.</b> Does the client need invoice-level numbers, which would mean reading the billing export instead?</li>
+<li><b>60-second price reload.</b> Is that the right trade-off between freshness and a fingerprint query per worker?</li>
+<li><b>Retention.</b> Analytics are kept forever by default (<code>ANALYTICS_RETENTION_DAYS=0</code>). Is there a policy to follow?</li>
+</ol>
+</div></section>
+
+<script>
+{
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const load=[
+["Price one LLM call","Memory lookup, no I/O",2],
+["Write a question","One transaction on a background thread (already existed)",18],
+["Price reload check","2 tiny queries per worker per minute",8],
+["Unpriced check","1 query per worker per minute, on a partial index that is empty normally",5],
+["Google catalog read","Once a day per worker, only with a key",3]];
+document.getElementById('loadrows').innerHTML=load.map(r=>`<div><b>${esc(r[0])}</b><small>${esc(r[1])}</small></div>`).join('');
+const checks=[
+["Unit and integration tests","336 passed, 2 skipped, on Python 3.11 (production image version) and 3.13"],
+["Lint and format","ruff checks and formatting clean on the analytics package and router"],
+["Refactor is behaviour-free","OpenAPI JSON byte-identical; same tables and seed rows created"],
+["Production-style run","gunicorn with 4 workers on a copy of a database holding $0 rows: 17 dashboard endpoints returned 200, 18 calls repriced exactly once, 0 left unpriced"],
+["Concurrent repricing","4 workers repricing at once: each call priced once"],
+["Live Google catalog","Read with a real Cloud Billing key; prices stored as source catalog and match Google's published Vertex AI prices"],
+["Key added while running","Added to .env with the server up: all 4 workers read Google's prices within about 20 s"],
+["Model reroute","A call answered by a different model is priced at the answering model's rate"]];
+document.getElementById('checks').innerHTML=checks.map(r=>`<tr><td>${esc(r[0])}</td><td>${esc(r[1])}</td></tr>`).join('');
+const files=[
+["1","app/analytics/tracker.py","How a call is attached to its step (ContextVar) and priced on the answering model"],
+["2","app/analytics/pricing/book.py","Price precedence, version selection by date, model-name matching"],
+["3","app/analytics/pricing/registry.py","Insert-only price table, seed, catalog writes with the misread guard"],
+["4","app/analytics/pricing/catalog.py","Daily Google read, SKU-to-model mapping, key re-read without restart"],
+["5","app/analytics/pricing/sync.py and repricing.py","60 s reload, repricing guarded by priced = 0"],
+["6","app/analytics/schema.py","Tables, migrations, rebuilding calls from old step data"],
+["7","app/analytics/writer.py, journal.py, store.py","Background writes, crash journal, one transaction per question"],
+["8","app/analytics/queries/ and app/routers/analytics.py","Dashboard SQL; the router holds no SQL"],
+["9","tests/test_analytics_*.py","Seven test files, including Vertex pricing and model pricing"]];
+document.getElementById('files').innerHTML=files.map(r=>`<tr><td>${esc(r[0])}</td><td><code>${esc(r[1])}</code></td><td>${esc(r[2])}</td></tr>`).join('');
+}
+</script>
+</body>
+</html>
