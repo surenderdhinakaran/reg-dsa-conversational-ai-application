@@ -124,8 +124,11 @@ only an API key for the Cloud Billing API.
 
 Notes:
 
-- **Don't reuse the chat key.** The Vertex key used for chat (`GOOGLE_API_KEY`) is
-  usually restricted to Vertex AI and will be refused.
+- **Don't reuse the chat key, and don't use an AI Studio key.** The key must be a
+  standard API key from *Google Cloud console → APIs & Services → Credentials*; these
+  start with `AIza`. Keys created in AI Studio or Vertex express mode start with `AQ.`,
+  and the Cloud Billing API refuses them with "API keys are not supported by this API"
+  (tested). The Vertex key used for chat (`GOOGLE_API_KEY`) is that kind of key.
 - **Service account instead of a key.** Application Default Credentials, such as a
   service account, also work, with no key needed.
 - **Network.** The server needs outbound HTTPS to `cloudbilling.googleapis.com`.

@@ -101,7 +101,15 @@ def _default_http_get(url: str, headers: Mapping[str, str]) -> Mapping[str, Any]
     except urllib.error.HTTPError as exc:
         body = " ".join(exc.read().decode("utf-8", "replace").split())[:300]
         error = CatalogAccessError if exc.code in (400, 401, 403) else CatalogError
-        raise error(f"Catalog API HTTP {exc.code}: {body}") from exc
+        hint = ""
+        if "API keys are not supported" in body:
+            hint = (" (this key type is refused: AI Studio / Vertex express keys starting with 'AQ.' do not work; "
+                    "create a standard API key under Google Cloud console > APIs & Services > Credentials)")
+        elif "API key not valid" in body:
+            hint = " (the key is wrong, deleted, or from a project without the Cloud Billing API enabled)"
+        elif "has not been used" in body or "is disabled" in body:
+            hint = " (enable the Cloud Billing API in the key's project)"
+        raise error(f"Catalog API HTTP {exc.code}{hint}: {body}") from exc
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         raise CatalogError(f"Catalog API unreachable: {exc}") from exc
 
