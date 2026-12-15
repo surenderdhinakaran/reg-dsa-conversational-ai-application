@@ -36,7 +36,10 @@ Where the answering model comes from:
 The billing tier is read too and stored as `service_tier`:
 `standard`, `flex`, `priority`, `batch`, `offpeak`, or `provisioned`. For Gemini it
 comes from `usage_metadata.traffic_type` / `service_tier`; for OpenAI from
-`service_tier`. Flex/priority calls are priced at their tier rate.
+`service_tier`. List prices are **standard (on-demand) rates**: flex, priority,
+batch and off-peak calls are priced at the standard rate, logged once as a warning
+and counted in `non_standard_tier_calls` on `/pricing/status`, so the gap is visible.
+Today the chatbot only sends standard-tier requests.
 Provisioned-throughput calls run on prepaid capacity: they are recorded with
 cost 0 and `price_source = provisioned_throughput`. Gemini tool-use prompt
 tokens (`tool_use_prompt_token_count`) are counted as input.
@@ -62,19 +65,61 @@ Code: `app/analytics/providers.py`.
 | `app/analytics/queries/` | Read-only dashboard queries: `overview`, `cost`, `conversations`, `pricing` |
 | `app/routers/analytics.py` | HTTP endpoints; no SQL of its own |
 
+## What is counted
+
+Every Google charge a question causes is a row in `chatbot_llm_call_analytics`,
+attached to that question, so it is in every dashboard total. `call_kind` says what
+the row is:
+
+| `call_kind` | What Google bills | How it is priced | Recorded on step |
+|---|---|---|---|
+| `llm` | a chat request | tokens × the model's input / cached / output rates | the node that made it |
+| `profile_refresh` | the background user-profile summary (every Nth question) | as `llm` | `store_history` of the question that triggered it |
+| `embedding` | `text-embedding-005` query embedding | characters (whitespace excluded) × rate per 1M characters | `retrieve_context` |
+| `cache_create` | writing the static prompt into a context cache | cached tokens × the input rate | the call that created the cache |
+| `cache_storage` | keeping that cache alive | tokens × hours × `storage_per_million_hour` | same as `cache_create` |
+
+* **Late calls.** The profile refresh runs on a thread pool after the answer is sent.
+  It is bound to its question's `store_history` step; when it lands after the turn
+  was written, the whole turn is written again (an idempotent upsert), so its cost
+  still reaches that question's total. The turn's latency is the one measured at
+  answer time.
+* **Cache storage** is recorded for the full TTL when the cache is created. On a
+  graceful worker shutdown (deploy, gunicorn `--max-requests` recycle) the worker
+  deletes its caches, which stops the billing, and shortens the recorded storage to
+  the hours the cache actually lived. A worker killed without shutdown leaves the
+  cache to expire, which is billed for the full TTL, as recorded.
+* **Admin example ingest** (`POST .../examples`) also embeds text. It belongs to no
+  question, so it is stored under `turn_id = 'standalone'`, outside the dashboard
+  totals, and reported in `/pricing/status → outside_totals`.
+* **Calls** in the dashboard count requests: cache storage rows add cost but not a
+  call.
+* **Failed and timed-out calls** are recorded with no tokens and no cost (Google
+  does not report usage for them) and counted in `failed_calls_24h`.
+* **Billing labels.** Every Gemini request carries labels `app`, `env`, `step`,
+  `model_tier`, `department`, `country` (`GEMINI_REQUEST_LABELS_ENABLED`,
+  `ANALYTICS_LABEL_APP`, `ANALYTICS_LABEL_ENV`). No user or turn ids: labels must stay
+  low-cardinality. On Vertex pay-as-you-go they appear in the Cloud Billing export,
+  so a month can be reconciled per step and department. If the backend refuses
+  labels, the worker stops sending them and logs one warning; requests are not
+  affected.
+
 ## Data model (SQLite, `CHAT_HISTORY_DB`)
 
 ```
 chatbot_turn_analytics      1 row per question        total_cost_usd = Σ steps
   └─ chatbot_step_analytics 1 row per pipeline step   cost_usd       = Σ calls
-       └─ chatbot_llm_call_analytics  1 row per LLM request  ← source of truth for cost
-            call_id, step_id, turn_id, provider,
+       └─ chatbot_llm_call_analytics  1 row per billed item  ← source of truth for cost
+            call_id, step_id, turn_id, provider, call_kind,
+            billed_units (characters / token-hours), unit_price_per_million,
             requested_model, response_model, billed_model, rerouted,
             status, latency, tokens (uncached / cached / cache-write / thinking / answer),
             cost_usd + breakdown (input / cached / cache-write / output),
             priced, price_id, price_source, rates applied (USD per 1M)
 
-llm_model_prices    insert-only price versions (model, provider, source, effective_from, rates…)
+llm_model_prices    insert-only price versions (model, provider, source, effective_from, effective_to,
+                    rates…, storage_per_million_hour, billing_unit token|character)
+llm_model_price_holds  catalog prices held for a person to confirm (see below)
 llm_model_aliases   alias → model (bill a new model id at an existing price)
 ```
 
@@ -93,13 +138,21 @@ Prices are never fetched on a chat request: a call's cost is an in-memory lookup
 **provider**. In order of precedence:
 
 1. **manual**: rates added by an admin through the API, e.g. contract rates or a
-   correction. Always wins.
+   correction. Wins while it is in effect. Give it an `effective_to` when it should
+   end (e.g. a contract period); after that date the catalog/seed price applies
+   again. An open-ended manual price that a newer, different catalog price exists for
+   is logged and listed in `/pricing/status → manual_prices_behind_catalog`.
 2. **catalog**: Google's official list prices, read automatically from the
    [Cloud Billing Catalog API](https://cloud.google.com/billing/docs/how-to/get-pricing-information-api)
    by a background thread (`app/analytics/pricing/catalog.py`). It runs shortly after
    startup, then every `PRICING_REFRESH_HOURS` (default 12). When a price differs
    from the last one stored, it is inserted as a new dated version and a
-   `Google changed the ... price` warning is logged.
+   `Google changed the ... price` warning is logged. A catalog price is **held**,
+   not applied, when it breaks `cached ≤ input ≤ output`, or moves more than
+   `PRICING_CATALOG_HOLD_CHANGE` (default 0.25 = 25%) from the stored price, or more
+   than `PRICING_CATALOG_MAX_CHANGE` times. Held prices are listed in
+   `/pricing/status → held_catalog_prices` with the reason; confirm a real change
+   by adding it with `POST /pricing/models`.
 3. **seed**: bundled defaults (`app/analytics/pricing/default_model_prices.json`), so a server
    without Billing API access still prices every call.
 
@@ -206,8 +259,13 @@ models always use that client. Calls are recorded with provider `google_vertex`.
   - gemini-2.5-pro $1.25 / $0.125 cached / $10, rising above 200k prompt tokens to
     $2.50 / $0.25 / $15
   - gemini-2.5-flash $0.30 / $0.03 / $2.50
-- If a model has no `google_vertex` price, its other stored prices are used, and
-  the call's stored price shows which provider's price that was.
+- A call is only priced with its own provider's prices. If a model has no
+  `google_vertex` price, its Vertex calls stay **unpriced** (listed on
+  `/pricing/status`) until one is added; a Gemini Developer API price is never
+  borrowed, because the two lists differ.
+- Seeded Vertex rates for the other billed items: context-cache storage $4.50 (2.5
+  Pro) and $1.00 (2.5 Flash, Flash-Lite) per 1M token-hours; `text-embedding-005`
+  $0.025 per 1M characters. Check these against the Vertex AI pricing page.
 
 **Check before relying on the numbers.** Compare the seed's Vertex prices with the
 Vertex AI pricing page or the GCP billing report. Google's model-versions page lists
@@ -262,10 +320,10 @@ in `ANALYTICS_ADMIN_EMAILS` (403 otherwise; disabled when empty).
 | `GET  /analytics/cost/kpis` | adds **Avg Cost / Conversation** (per user + session) |
 | `GET  /analytics/cost/model-mix` | rows now include `provider`, `requested_models`, `unpriced_calls`, `tokens_in/out`, `current_price` |
 | `GET  /analytics/conversations/{turn_id}` | each step now lists its `calls` with models, tokens, cost breakdown and rates |
-| `GET  /analytics/pricing/status` | adds `catalog` (automatic updates: enabled, last success, last error, last price stored), `unpriced_calls`, `unpriced_models`, `aliases` |
+| `GET  /analytics/pricing/status` | adds `catalog` (automatic updates: enabled, last success, last error, last price stored), `unpriced_calls`, `unpriced_models`, `aliases`; cost health: `failed_calls_24h`, `non_standard_tier_calls`, `cost_by_kind`, `cache_cost_by_day`, `outside_totals`, `held_catalog_prices`, `manual_prices_behind_catalog` |
 | `GET  /analytics/pricing/models` | one row per model and provider (current rate, versions, usage) + unpriced models |
 | `GET  /analytics/pricing/models/{model}/history` | all price versions of a model |
-| `POST /analytics/pricing/models` | *admin*: add a price version (reprices waiting calls) |
+| `POST /analytics/pricing/models` | *admin*: add a price version (reprices waiting calls); optional `effective_to`, `storage_per_million_hour`, `billing_unit` |
 | `PUT  /analytics/pricing/aliases/{alias}` | *admin*: bill `alias` at `model`'s price |
 | `DELETE /analytics/pricing/aliases/{alias}` | *admin* |
 | `POST /analytics/pricing/reprice` | *admin*: price waiting calls now; `force=true` + model/date range recomputes priced calls (price correction) |

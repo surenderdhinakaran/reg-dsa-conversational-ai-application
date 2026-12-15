@@ -21,10 +21,12 @@ from app.analytics.pricing.repricing import reprice_calls
 from app.analytics.pricing.sync import RegistrySync
 from app.analytics.providers import infer_provider, read_response
 from app.analytics.queries import AnalyticsQueries
+from app.analytics.queries.base import local_today
 from app.analytics.queries.pricing import PricingRepository
 from app.analytics.schema import ensure_analytics_schema
 from app.analytics.store import write_turn
 from app.analytics.tracker import TurnTelemetryTracker, _current_step, model_was_rerouted, record_llm_response
+from app.config import settings
 
 FLASH = "gemini-2.5-flash"
 SUCCESSOR = "gemini-3-flash-preview"
@@ -398,7 +400,8 @@ def test_admin_adds_price_and_dashboard_shows_routing(db_path, monkeypatch):
     )
     write_turn(db_path, turn, steps)
     client = _client(db_path, monkeypatch)
-    today = datetime.now(UTC).date().isoformat()
+    # The dashboard's "today" is in ANALYTICS_UTC_OFFSET_MINUTES time, not UTC.
+    today = local_today(settings.analytics_utc_offset_minutes).isoformat()
     params = {"start_date": today, "end_date": today}
 
     status = client.get("/api/chatbot/analytics/pricing/status").json()

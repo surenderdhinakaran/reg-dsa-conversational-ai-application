@@ -343,7 +343,7 @@ class ConversationRepository(Repository):
                 f,
                 """
                 SELECT date(local_ts) AS day,
-                       COUNT(*) AS calls,
+                       COALESCE(SUM(CASE WHEN kind != 'cache_storage' THEN 1 ELSE 0 END), 0) AS calls,
                        COALESCE(SUM(in_uncached + in_cached), 0) AS tokens_in,
                        COALESCE(SUM(out_thinking + out_answer), 0) AS tokens_out
                 FROM calls GROUP BY day

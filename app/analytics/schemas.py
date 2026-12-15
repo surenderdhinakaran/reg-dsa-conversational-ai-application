@@ -205,6 +205,9 @@ class PriceRates(BaseModel):
     long_input_per_million: float | None = None
     long_cached_input_per_million: float | None = None
     long_output_per_million: float | None = None
+    effective_to: str | None = None
+    storage_per_million_hour: float | None = None
+    billing_unit: str = "token"
 
 
 class ModelMixRow(BaseModel):
@@ -521,6 +524,16 @@ class PriceCreate(BaseModel):
     long_cached_input_per_million: float | None = Field(default=None, ge=0)
     long_output_per_million: float | None = Field(default=None, ge=0)
     effective_from: str | None = Field(default=None, description="ISO date/time (UTC if no offset). Default: now.")
+    effective_to: str | None = Field(
+        default=None,
+        description="ISO date/time the price stops applying (exclusive). Empty: until replaced by a newer price.",
+    )
+    storage_per_million_hour: float | None = Field(
+        default=None, ge=0, description="Context-cache storage, USD per 1M token-hours."
+    )
+    billing_unit: Literal["token", "character"] = Field(
+        default="token", description="'character' for models billed per character (Google text embeddings)."
+    )
     note: str | None = Field(default=None, max_length=500)
 
 
@@ -578,3 +591,28 @@ class PricingStatusResponse(BaseModel):
     unpriced_models: list[UnpricedModel] = Field(default_factory=list)
     unpriced_steps: int = Field(description="Steps recorded before a price was known; repriced after the next fetch.")
     telemetry: dict | None = Field(default=None, description="This worker's journal/writer counters.")
+    failed_calls_24h: int = Field(
+        default=0, description="Provider calls that failed or timed out in the last 24h (recorded with no tokens)."
+    )
+    non_standard_tier_calls: int = Field(
+        default=0,
+        description="Calls served on flex/priority/batch tiers in the window; priced at standard list rates.",
+    )
+    cost_by_kind: dict[str, dict] = Field(
+        default_factory=dict,
+        description="Calls and cost per kind (llm, profile_refresh, embedding, cache_create, cache_storage).",
+    )
+    cache_cost_by_day: list[dict] = Field(
+        default_factory=list, description="Context-cache creation + storage cost per UTC day (latest 14)."
+    )
+    outside_totals: dict | None = Field(
+        default=None, description="Billed calls that belong to no question (admin example ingest); not in totals."
+    )
+    held_catalog_prices: list[dict] = Field(
+        default_factory=list,
+        description="Catalog prices not applied (moved more than PRICING_CATALOG_HOLD_CHANGE or failed checks).",
+    )
+    manual_prices_behind_catalog: list[dict] = Field(
+        default_factory=list,
+        description="Open-ended manual prices overriding a newer, different catalog price.",
+    )

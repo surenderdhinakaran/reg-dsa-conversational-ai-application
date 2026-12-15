@@ -522,7 +522,10 @@ def start_default_refresher() -> PriceRefresher | None:
             def store(prices: CatalogPrices, source: str) -> None:
                 if settings.pricing_registry_enabled:
                     stored = record_catalog_prices(
-                        settings.chat_history_db, _pairs(prices), max_change=settings.pricing_catalog_max_change
+                        settings.chat_history_db,
+                        _pairs(prices),
+                        max_change=settings.pricing_catalog_max_change,
+                        hold_change=settings.pricing_catalog_hold_change,
                     )
                     if stored:
                         sync = default_sync()

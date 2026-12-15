@@ -33,6 +33,18 @@ Model names
     Bedrock ``us.anthropic.…-v1:0``). Distinct sibling models
     (``gemini-2.5-flash-lite`` vs ``gemini-2.5-flash``) never match each other.
 
+Providers
+    A call is priced only with its own provider's prices (plus provider-less
+    ones). A Vertex AI call is never priced with Gemini Developer API rates or
+    the other way round: it stays unpriced until its own price exists.
+
+Call kinds
+    Besides chat requests (``llm``) the bill has lines that are not "tokens in,
+    tokens out": embeddings (billed per 1M characters for Google's text
+    embedding models), context-cache creation (input tokens at the input rate)
+    and context-cache storage (token-hours at ``storage_per_million_hour``).
+    ``cost_for_call`` prices each kind from the same price row.
+
 A model with no price is reported as unpriced (cost 0.0, ``priced=False``)
 rather than guessed; ``repricing.py`` fills those costs in as
 soon as a price exists.
@@ -43,7 +55,7 @@ from __future__ import annotations
 import logging
 import re
 import threading
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
@@ -58,6 +70,18 @@ DEFAULT_LONG_CONTEXT_THRESHOLD = 200_000
 SOURCE_MANUAL = "manual"
 SOURCE_CATALOG = "catalog"
 SOURCE_SEED = "seed"
+
+# Call kinds stored in chatbot_llm_call_analytics.call_kind.
+KIND_LLM = "llm"
+KIND_PROFILE_REFRESH = "profile_refresh"
+KIND_EMBEDDING = "embedding"
+KIND_CACHE_CREATE = "cache_create"
+KIND_CACHE_STORAGE = "cache_storage"
+CALL_KINDS = (KIND_LLM, KIND_PROFILE_REFRESH, KIND_EMBEDDING, KIND_CACHE_CREATE, KIND_CACHE_STORAGE)
+
+UNIT_TOKEN = "token"
+UNIT_CHARACTER = "character"
+BILLING_UNITS = (UNIT_TOKEN, UNIT_CHARACTER)
 _SOURCE_RANK = {SOURCE_MANUAL: 3, SOURCE_CATALOG: 2, SOURCE_SEED: 1}
 _DEFAULT_RANK = 2  # sources such as a test fixture rank like the catalog
 
@@ -68,10 +92,14 @@ def source_rank(source: str | None) -> int:
 
 @dataclass(frozen=True)
 class ModelPrice:
-    """USD per 1M tokens. ``long_*`` apply when the prompt exceeds the threshold.
+    """USD per 1M billing units. ``long_*`` apply when the prompt exceeds the threshold.
 
+    ``billing_unit`` is ``token`` for chat models and ``character`` for models
+    billed per character (Google's text embedding models).
     ``cache_write`` is what providers such as Anthropic charge for writing a
     prompt cache; when unset, cache writes are billed at the uncached input rate.
+    ``storage_per_million_hour`` is the context-cache storage rate (USD per 1M
+    token-hours). ``effective_to`` ends a version (exclusive); None = open-ended.
     """
 
     input_uncached: float
@@ -87,6 +115,9 @@ class ModelPrice:
     effective_from: str | None = None  # ISO-8601 UTC; None = applies to all time
     price_id: int | None = None
     currency: str = "USD"
+    effective_to: str | None = None  # ISO-8601 UTC, exclusive; None = no end
+    storage_per_million_hour: float | None = None
+    billing_unit: str = UNIT_TOKEN
 
     @property
     def has_long_context(self) -> bool:
@@ -147,6 +178,7 @@ class CostResult:
     output_cost_usd: float = 0.0
     rates: tuple[float, float, float] | None = None  # (input, cached input, output) actually applied
     source: str | None = None  # set when no price row applies, e.g. "provisioned_throughput"
+    unit_price_per_million: float | None = None  # embedding / cache-storage rate actually applied
 
     def price_snapshot(self) -> dict[str, Any] | None:
         """The exact rates used, stored with the call so its cost can always be explained."""
@@ -162,6 +194,11 @@ class CostResult:
             "input_per_million": self.rates[0],
             "cached_input_per_million": self.rates[1],
             "output_per_million": self.rates[2],
+            **(
+                {"unit_price_per_million": self.unit_price_per_million}
+                if self.unit_price_per_million is not None
+                else {}
+            ),
         }
 
 
@@ -182,7 +219,7 @@ class _PriceBook:
 
 _book = _PriceBook()
 
-_warned_models: set[str] = set()
+_warned_models: set[tuple[str, str]] = set()
 _warn_lock = threading.Lock()
 
 
@@ -252,7 +289,13 @@ def _group(prices: Iterable[tuple[str, ModelPrice]]) -> dict[str, list[ModelPric
     for model, price in prices:
         key = normalize_model_name(model)
         if key:
-            versions.setdefault(key, []).append(replace(price, effective_from=to_utc_iso(price.effective_from)))
+            versions.setdefault(key, []).append(
+                replace(
+                    price,
+                    effective_from=to_utc_iso(price.effective_from),
+                    effective_to=to_utc_iso(price.effective_to),
+                )
+            )
     return versions
 
 
@@ -313,8 +356,15 @@ def note_refresh_attempt(*, error: str | None, next_refresh_at: str | None, cata
 # --------------------------------------------------------------------------- lookup
 
 
+def _in_effect(v: ModelPrice, at: str | None) -> bool:
+    if at is None:
+        return v.effective_to is None
+    started = v.effective_from is None or v.effective_from <= at
+    return started and (v.effective_to is None or at < v.effective_to)
+
+
 def _pick(versions: list[ModelPrice], at: str | None) -> ModelPrice | None:
-    effective = [v for v in versions if v.effective_from is None or at is None or v.effective_from <= at]
+    effective = [v for v in versions if _in_effect(v, at)]
     if not effective:
         return None
     return max(effective, key=lambda v: (source_rank(v.source), v.effective_from or "", v.price_id or 0))
@@ -339,23 +389,30 @@ def has_prices() -> bool:
 
 
 def _for_provider(versions: list[ModelPrice], provider: str | None) -> list[ModelPrice]:
-    """Versions for ``provider`` (plus provider-less ones) when it has any, else all.
+    """Versions for ``provider`` plus provider-less ones; never another provider's.
 
-    The same model name can be billed differently per platform (Gemini on Vertex AI
-    vs the Gemini Developer API), so a platform's own prices win when stored.
+    The same model name is billed differently per platform (Gemini on Vertex AI
+    vs the Gemini Developer API). Borrowing the other platform's price would
+    give a confident but wrong cost, so a call without its own provider's price
+    stays unpriced (and visible on /pricing/status) until one is added.
     """
     if not provider:
         return versions
-    own = [v for v in versions if (v.provider or "").lower() == provider.lower()]
-    if not own:
-        return versions
-    return own + [v for v in versions if not v.provider]
+    wanted = provider.lower()
+    return [v for v in versions if not v.provider or v.provider.lower() == wanted]
 
 
 def resolve_price(
-    model: str | None, at: str | datetime | None = None, *, provider: str | None = None
+    model: str | None,
+    at: str | datetime | None = None,
+    *,
+    provider: str | None = None,
+    where: Callable[[ModelPrice], bool] | None = None,
 ) -> tuple[str | None, ModelPrice | None]:
-    """Match a model name to the price in effect at ``at`` (default: now) for ``provider``."""
+    """Match a model name to the price in effect at ``at`` (default: now) for ``provider``.
+
+    ``where`` limits the versions considered, e.g. to those carrying a storage rate.
+    """
     candidates = model_name_candidates(model)
     if not candidates:
         return None, None
@@ -366,7 +423,10 @@ def resolve_price(
     for name in candidates:
         for key in (name, aliases.get(name)):
             if key and key in versions:
-                price = _pick(_for_provider(versions[key], provider), when)
+                eligible = _for_provider(versions[key], provider)
+                if where is not None:
+                    eligible = [v for v in eligible if where(v)]
+                price = _pick(eligible, when)
                 if price is not None:
                     return key, price
     return None, None
@@ -403,6 +463,14 @@ def _book_cost(key: str | None, price: ModelPrice, usage: TokenUsage) -> CostRes
     )
 
 
+def _warn_unpriced(model: str, why: str) -> None:
+    with _warn_lock:
+        first = (model, why) not in _warned_models
+        _warned_models.add((model, why))
+    if first:
+        logger.warning("Analytics: %s for model=%s; recorded as unpriced until one is added", why, model)
+
+
 def calculate_cost(
     model: str | None,
     usage: TokenUsage,
@@ -411,25 +479,78 @@ def calculate_cost(
     provider: str | None = None,
     context: Mapping[str, str] | None = None,
 ) -> CostResult:
-    """Cost of one call from the price in effect at ``at`` for ``provider``.
+    """Cost of one token-billed call from the price in effect at ``at`` for ``provider``.
 
-    In-memory lookup only (no I/O), so it is safe on the chat path. ``context``
-    (e.g. service tier) is accepted for callers but list prices are standard-tier.
+    In-memory lookup only (no I/O), so it is safe on the chat path. List prices
+    are standard (on-demand) tier rates; ``context`` is accepted for callers
+    but does not change the rate (see ``NON_STANDARD_TIERS``).
     """
     when = to_utc_iso(at) if at is not None else utc_now_iso()
     key, price = resolve_price(model, when, provider=provider)
     if price is None:
         if model and usage.total:
-            with _warn_lock:
-                first = model not in _warned_models
-                _warned_models.add(model)
-            if first:
-                logger.warning("Analytics: no list price for model=%s; recorded as unpriced until one is added", model)
+            _warn_unpriced(model, "no list price")
         return CostResult(cost_usd=0.0, priced=False, price_key=None)
+    if price.billing_unit != UNIT_TOKEN:
+        if model and usage.total:
+            _warn_unpriced(model, f"price is per {price.billing_unit}, not per token")
+        return CostResult(cost_usd=0.0, priced=False, price_key=key)
     return _book_cost(key, price, usage)
 
 
+def _unit_cost(key: str | None, price: ModelPrice, units: float, rate: float) -> CostResult:
+    cost = units * rate / PER_MILLION
+    return CostResult(
+        cost_usd=cost,
+        priced=True,
+        price_key=key,
+        price=price,
+        input_cost_usd=cost,
+        rates=(price.input_uncached, price.input_cached, price.output),
+        unit_price_per_million=rate,
+    )
+
+
+def calculate_unit_cost(
+    model: str | None,
+    kind: str,
+    units: float,
+    at: str | datetime | None = None,
+    *,
+    provider: str | None = None,
+) -> CostResult:
+    """Cost of a call billed by units other than tokens.
+
+    - ``embedding``: ``units`` characters at the input rate of a per-character price.
+    - ``cache_storage``: ``units`` token-hours at ``storage_per_million_hour``.
+    """
+    when = to_utc_iso(at) if at is not None else utc_now_iso()
+    # The catalog does not carry storage rates, so storage takes the best version that has one.
+    where = (lambda v: v.storage_per_million_hour is not None) if kind == KIND_CACHE_STORAGE else None
+    key, price = resolve_price(model, when, provider=provider, where=where)
+    if price is None:
+        if model and units:
+            _warn_unpriced(model, f"no {kind} price")
+        return CostResult(cost_usd=0.0, priced=False, price_key=None)
+    if kind == KIND_EMBEDDING:
+        if price.billing_unit != UNIT_CHARACTER:
+            _warn_unpriced(model or "", "embedding price is not per character")
+            return CostResult(cost_usd=0.0, priced=False, price_key=key)
+        return _unit_cost(key, price, units, price.input_uncached)
+    if kind == KIND_CACHE_STORAGE:
+        if price.storage_per_million_hour is None:
+            if units:
+                _warn_unpriced(model or "", "no context-cache storage price")
+            return CostResult(cost_usd=0.0, priced=False, price_key=key)
+        return _unit_cost(key, price, units, price.storage_per_million_hour)
+    raise ValueError(f"{kind} calls are billed per token")
+
+
 PROVISIONED = "provisioned"
+# Tiers billed at rates other than the standard list price (flex/batch are
+# cheaper, priority dearer). Calls on them are priced at the standard rate and
+# counted on /pricing/status so the gap is visible instead of silent.
+NON_STANDARD_TIERS = frozenset({"flex", "priority", "batch", "offpeak"})
 
 
 def cost_for_call(
@@ -438,12 +559,18 @@ def cost_for_call(
     at: str | None,
     provider: str | None,
     service_tier: str | None,
+    *,
+    kind: str | None = None,
+    units: float = 0.0,
 ) -> CostResult:
-    """Cost of a recorded call, honouring its billing tier.
+    """Cost of a recorded call, honouring its billing tier and kind.
 
     Provisioned-throughput calls run on prepaid capacity and are not billed per
-    token, so they cost 0 here (marked ``provisioned_throughput``).
+    token, so they cost 0 here (marked ``provisioned_throughput``). Embedding and
+    cache-storage calls are priced on ``units`` (characters / token-hours).
     """
+    if kind in (KIND_EMBEDDING, KIND_CACHE_STORAGE):
+        return calculate_unit_cost(billed_model, kind, units, at, provider=provider)
     if service_tier == PROVISIONED:
         return CostResult(cost_usd=0.0, priced=True, price_key=None, source="provisioned_throughput")
     context = {"service_tier": service_tier} if service_tier else None
@@ -454,8 +581,7 @@ def effective_price(
     model: str | None, *, provider: str | None = None, at: str | datetime | None = None
 ) -> tuple[str | None, ModelPrice | None]:
     """The base price that would apply to a small call to ``model`` now (for display)."""
-    result = calculate_cost(model, TokenUsage(input_uncached=1), at, provider=provider)
-    return result.price_key, result.price
+    return resolve_price(model, at, provider=provider)
 
 
 # --------------------------------------------------------------------------- status
@@ -477,6 +603,9 @@ def price_to_dict(model: str, p: ModelPrice) -> dict[str, Any]:
         "long_input_per_million": p.long_input_uncached,
         "long_cached_input_per_million": p.long_input_cached,
         "long_output_per_million": p.long_output,
+        "effective_to": p.effective_to,
+        "storage_per_million_hour": p.storage_per_million_hour,
+        "billing_unit": p.billing_unit,
     }
 
 

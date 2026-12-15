@@ -5,7 +5,9 @@
     "these when available, and a 'manual' price added through POST /api/chatbot/analytics/pricing/models",
     "always wins. Provider google_vertex = Vertex AI prices, google = Gemini Developer API prices.",
     "Rows are insert-only, keyed by (model, provider, source, effective_from): to change a price, add an entry with a",
-    "later effective_from instead of editing the number, so past costs stay as billed."
+    "later effective_from instead of editing the number, so past costs stay as billed.",
+    "storage_per_hour = context-cache storage, USD per 1M token-hours (explicit caching).",
+    "billing_unit 'character': input is USD per 1M characters (Google text embedding models); default 'token'."
   ],
   "effective_from": "2024-01-01T00:00:00Z",
   "models": [
@@ -19,7 +21,8 @@
       "long_input": 2.5,
       "long_cached_input": 0.25,
       "long_output": 15.0,
-      "note": "Vertex AI standard on-demand list price. Not affected by the Gemini Developer API's 1 Dec 2026 reroute pricing."
+      "note": "Vertex AI standard on-demand list price. Not affected by the Gemini Developer API's 1 Dec 2026 reroute pricing.",
+      "storage_per_hour": 4.5
     },
     {
       "model": "gemini-2.5-flash",
@@ -27,7 +30,8 @@
       "input": 0.3,
       "cached_input": 0.03,
       "output": 2.5,
-      "note": "Vertex AI standard on-demand list price."
+      "note": "Vertex AI standard on-demand list price.",
+      "storage_per_hour": 1.0
     },
     {
       "model": "gemini-2.5-flash-lite",
@@ -35,7 +39,8 @@
       "input": 0.1,
       "cached_input": 0.01,
       "output": 0.4,
-      "note": "Vertex AI standard on-demand list price (Cloud Billing catalog, Dec 2026)."
+      "note": "Vertex AI standard on-demand list price (Cloud Billing catalog, Dec 2026).",
+      "storage_per_hour": 1.0
     },
     {
       "model": "gemini-3.8-flash",
@@ -62,6 +67,33 @@
       "note": "Vertex AI standard on-demand list price (Cloud Billing catalog, Dec 2026)."
     },
     {
+      "model": "text-embedding-005",
+      "provider": "google_vertex",
+      "billing_unit": "character",
+      "input": 0.025,
+      "cached_input": 0.025,
+      "output": 0.025,
+      "note": "Vertex AI Embeddings for Text, online: $0.000025 per 1,000 characters = $0.025 per 1M characters (input only; output is free)."
+    },
+    {
+      "model": "text-embedding-004",
+      "provider": "google_vertex",
+      "billing_unit": "character",
+      "input": 0.025,
+      "cached_input": 0.025,
+      "output": 0.025,
+      "note": "Vertex AI Embeddings for Text, online, per 1M characters."
+    },
+    {
+      "model": "text-multilingual-embedding-002",
+      "provider": "google_vertex",
+      "billing_unit": "character",
+      "input": 0.025,
+      "cached_input": 0.025,
+      "output": 0.025,
+      "note": "Vertex AI Embeddings for Text, online, per 1M characters."
+    },
+    {
       "model": "gemini-2.5-pro",
       "provider": "google",
       "input": 1.25,
@@ -70,7 +102,8 @@
       "long_context_threshold": 200000,
       "long_input": 2.5,
       "long_cached_input": 0.25,
-      "long_output": 15.0
+      "long_output": 15.0,
+      "storage_per_hour": 4.5
     },
     {
       "model": "gemini-2.5-pro",
@@ -79,7 +112,8 @@
       "input": 0.75,
       "cached_input": 0.075,
       "output": 3.75,
-      "note": "1 Dec 2026: rerouted to and billed as Gemini 3.8 Flash"
+      "note": "1 Dec 2026: rerouted to and billed as Gemini 3.8 Flash",
+      "storage_per_hour": 4.5
     },
     {
       "model": "gemini-2.5-pro",
@@ -87,7 +121,8 @@
       "effective_from": "2027-01-01T00:00:00Z",
       "input": 1.5,
       "cached_input": 0.15,
-      "output": 7.5
+      "output": 7.5,
+      "storage_per_hour": 4.5
     },
     {
       "model": "gemini-3.8-flash",
@@ -116,14 +151,16 @@
       "provider": "google",
       "input": 0.3,
       "cached_input": 0.03,
-      "output": 2.5
+      "output": 2.5,
+      "storage_per_hour": 1.0
     },
     {
       "model": "gemini-2.5-flash-lite",
       "provider": "google",
       "input": 0.1,
       "cached_input": 0.01,
-      "output": 0.4
+      "output": 0.4,
+      "storage_per_hour": 1.0
     },
     {
       "model": "gemini-2.0-flash",

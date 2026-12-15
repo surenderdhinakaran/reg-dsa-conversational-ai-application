@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import sqlite3
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from .. import schemas
 from ..pricing import registry
-from ..pricing.book import effective_price, price_to_dict
+from ..pricing.book import NON_STANDARD_TIERS, effective_price, price_to_dict
+from ..store import STANDALONE_TURN_ID
 from .base import Repository
 
 
@@ -73,3 +75,61 @@ class PricingRepository(Repository):
 
     def last_catalog_change(self) -> str | None:
         return registry.last_catalog_change(self._conn)
+
+    def health(self, days: int = 30) -> dict[str, Any]:
+        """Cost-completeness checks for /pricing/status (all workers, from the database)."""
+        now = datetime.now(UTC)
+        since = (now - timedelta(days=days)).isoformat()
+        day_ago = (now - timedelta(days=1)).isoformat()
+        tiers = tuple(sorted(NON_STANDARD_TIERS))
+        try:
+            failed = self._conn.execute(
+                "SELECT COUNT(*) FROM chatbot_llm_call_analytics WHERE status != 'success' AND created_at >= ?",
+                (day_ago,),
+            ).fetchone()[0]
+            non_standard = self._conn.execute(
+                f"SELECT COUNT(*) FROM chatbot_llm_call_analytics WHERE created_at >= ? "
+                f"AND service_tier IN ({', '.join('?' for _ in tiers)})",
+                (since, *tiers),
+            ).fetchone()[0]
+            by_kind = {
+                r[0]: {"calls": r[1], "cost_usd": round(r[2] or 0.0, 9)}
+                for r in self._conn.execute(
+                    "SELECT COALESCE(call_kind, 'llm'), COUNT(*), SUM(cost_usd) FROM chatbot_llm_call_analytics "
+                    "WHERE created_at >= ? AND turn_id != ? GROUP BY 1 ORDER BY 1",
+                    (since, STANDALONE_TURN_ID),
+                )
+            }
+            cache_by_day = [
+                {"day": r[0], "cost_usd": round(r[1] or 0.0, 9)}
+                for r in self._conn.execute(
+                    "SELECT substr(created_at, 1, 10) AS day, SUM(cost_usd) FROM chatbot_llm_call_analytics "
+                    "WHERE created_at >= ? AND call_kind IN ('cache_create', 'cache_storage') "
+                    "GROUP BY day ORDER BY day DESC LIMIT 14",
+                    (since,),
+                )
+            ]
+            standalone = self._conn.execute(
+                "SELECT COUNT(*), COALESCE(SUM(cost_usd), 0) FROM chatbot_llm_call_analytics "
+                "WHERE turn_id = ? AND created_at >= ?",
+                (STANDALONE_TURN_ID, since),
+            ).fetchone()
+        except sqlite3.Error:
+            return {}
+        return {
+            "failed_calls_24h": int(failed or 0),
+            "non_standard_tier_calls": int(non_standard or 0),
+            "cost_by_kind": by_kind,
+            "cache_cost_by_day": cache_by_day,
+            "outside_totals": {
+                "calls": int(standalone[0] or 0),
+                "cost_usd": round(standalone[1] or 0.0, 9),
+                "window_days": days,
+            },
+        }
+
+    def held_catalog_prices(self) -> list[dict[str, Any]]:
+        return registry.held_catalog_prices(self._conn)
+
+    def manual_prices_behind_catalog(self) -> list[dict[str, Any]]:
+        return registry.manual_prices_behind_catalog(self._conn)

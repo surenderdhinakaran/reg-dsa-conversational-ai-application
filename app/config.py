@@ -61,6 +61,13 @@ class Settings:
     # Caches below the backend's minimum are rejected outright; skip the round-trip
     # for prompts we can already tell are too small. Roughly 4 chars per token.
     gemini_cache_min_chars: int = int(_get_env("GEMINI_CACHE_MIN_CHARS", "16384"))
+    # Billing labels sent with every Gemini request (app, env, step, model tier,
+    # department, country; never user or turn ids). They appear on the Cloud
+    # Billing export so the dashboard can be reconciled with the invoice. If the
+    # backend rejects labels, the worker stops sending them and logs a warning.
+    gemini_request_labels_enabled: bool = _get_bool("GEMINI_REQUEST_LABELS_ENABLED", True)
+    analytics_label_app: str = _get_env("ANALYTICS_LABEL_APP", "text2sql-chatbot")
+    analytics_label_env: str = _get_env("ANALYTICS_LABEL_ENV", "prod")
 
     # Let the LLM choose which charts to offer. Falls back to the deterministic
     # presets whenever it is off, errors, or returns nothing renderable.
@@ -216,6 +223,10 @@ class Settings:
     # Safety check: a catalog price more than this many times higher or lower than the stored
     # price is treated as a misread SKU and not stored (logged as an error). 0 = no check.
     pricing_catalog_max_change: float = float(_get_env("PRICING_CATALOG_MAX_CHANGE") or "5")
+    # A catalog price that moves more than this fraction (0.25 = 25%) from the price stored for
+    # the model is held, not applied: logged and listed on /pricing/status as held_catalog_prices
+    # until a person confirms it (POST /pricing/models). 0 = apply every change.
+    pricing_catalog_hold_change: float = float(_get_env("PRICING_CATALOG_HOLD_CHANGE") or "0.25")
 
     # Azure AD (Entra ID) sign-in verification for /auth/login. When tenant and
     # client id are set, a posted id_token is verified against Microsoft's keys.

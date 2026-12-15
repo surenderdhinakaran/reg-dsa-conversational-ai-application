@@ -32,6 +32,7 @@ from datetime import date
 from .. import schemas
 from .base import (
     FAILED,
+    REQUEST,
     SESSION_KEY,
     SQL_REPAIRED_BADGE,
     SUCCEEDED,
@@ -112,7 +113,7 @@ class CostRepository(Repository):
             f,
             f"""
             SELECT
-                COUNT(*) AS calls,
+                COALESCE(SUM({REQUEST}), 0) AS calls,
                 COALESCE(SUM({FAILED}), 0) AS failed,
                 COALESCE(SUM(cost), 0) AS cost,
                 COALESCE(SUM(in_uncached), 0) AS in_uncached,
@@ -299,7 +300,7 @@ class CostRepository(Repository):
             SELECT model,
                    MAX(provider) AS provider,
                    group_concat(DISTINCT requested_model) AS requested,
-                   COUNT(*) AS calls,
+                   COALESCE(SUM({REQUEST}), 0) AS calls,
                    COALESCE(SUM({FAILED}), 0) AS failed,
                    COALESCE(SUM({UNPRICED}), 0) AS unpriced,
                    COALESCE(SUM(in_uncached + in_cached), 0) AS tokens_in,
@@ -350,7 +351,7 @@ class CostRepository(Repository):
                    model,
                    MAX(provider) AS provider,
                    group_concat(DISTINCT requested_model) AS requested,
-                   COUNT(*) AS calls,
+                   COALESCE(SUM({REQUEST}), 0) AS calls,
                    COALESCE(SUM({FAILED}), 0) AS failed,
                    COALESCE(SUM({SUCCEEDED}), 0) AS succeeded,
                    COALESCE(SUM(in_uncached + in_cached), 0) AS tokens_in,
@@ -392,7 +393,7 @@ class CostRepository(Repository):
                    requested_model,
                    model AS response_model,
                    MAX(rerouted) AS rerouted,
-                   COUNT(*) AS calls,
+                   COALESCE(SUM({REQUEST}), 0) AS calls,
                    COALESCE(SUM({FAILED}), 0) AS failed,
                    COALESCE(SUM({UNPRICED}), 0) AS unpriced,
                    COALESCE(SUM(in_uncached + in_cached), 0) AS tokens_in,

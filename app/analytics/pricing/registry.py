@@ -29,10 +29,12 @@ from typing import Any
 from ..db import connect, utc_now_iso, write_transaction
 from ..providers import infer_provider
 from .book import (
+    BILLING_UNITS,
     DEFAULT_LONG_CONTEXT_THRESHOLD,
     SOURCE_CATALOG,
     SOURCE_MANUAL,
     SOURCE_SEED,
+    UNIT_TOKEN,
     ModelPrice,
     install_price_versions,
     normalize_model_name,
@@ -61,6 +63,16 @@ PRICE_COLUMNS = (
     "note",
     "created_by",
     "created_at",
+    "effective_to",
+    "storage_per_million_hour",
+    "billing_unit",
+)
+
+# Columns added after the first release; ALTERed into existing tables.
+_ADDED_PRICE_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("effective_to", "TEXT"),
+    ("storage_per_million_hour", "REAL"),
+    ("billing_unit", "TEXT NOT NULL DEFAULT 'token'"),
 )
 
 REGISTRY_SCHEMA = (
@@ -83,6 +95,9 @@ REGISTRY_SCHEMA = (
         note TEXT,
         created_by TEXT,
         created_at TEXT NOT NULL,
+        effective_to TEXT,
+        storage_per_million_hour REAL,
+        billing_unit TEXT NOT NULL DEFAULT 'token',
         UNIQUE (model, provider, source, effective_from)
     )
     """,
@@ -96,6 +111,19 @@ REGISTRY_SCHEMA = (
         created_at TEXT NOT NULL
     )
     """,
+    # Catalog prices that moved more than PRICING_CATALOG_HOLD_CHANGE (or broke a sanity
+    # rule) and were not applied. One row per model and provider, the latest proposal.
+    """
+    CREATE TABLE IF NOT EXISTS llm_model_price_holds (
+        model TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        proposed_json TEXT NOT NULL,
+        first_seen_at TEXT NOT NULL,
+        last_seen_at TEXT NOT NULL,
+        PRIMARY KEY (model, provider)
+    )
+    """,
 )
 
 
@@ -106,6 +134,10 @@ class PriceValidationError(ValueError):
 def create_registry_tables(conn: sqlite3.Connection) -> None:
     for statement in REGISTRY_SCHEMA:
         conn.execute(statement)
+    existing = {row[1] for row in conn.execute("PRAGMA table_info(llm_model_prices)")}
+    for column, ddl in _ADDED_PRICE_COLUMNS:  # fixed names, never user input
+        if column not in existing:
+            conn.execute(f"ALTER TABLE llm_model_prices ADD COLUMN {column} {ddl}")
 
 
 # --------------------------------------------------------------------------- rows <-> prices
@@ -128,6 +160,9 @@ class PriceInput:
     long_output_per_million: float | None = None
     currency: str = "USD"
     note: str | None = None
+    effective_to: str | None = None
+    storage_per_million_hour: float | None = None
+    billing_unit: str = UNIT_TOKEN
 
 
 def _validate(price: PriceInput) -> PriceInput:
@@ -142,6 +177,7 @@ def _validate(price: PriceInput) -> PriceInput:
         "long_input_per_million": price.long_input_per_million,
         "long_cached_input_per_million": price.long_cached_input_per_million,
         "long_output_per_million": price.long_output_per_million,
+        "storage_per_million_hour": price.storage_per_million_hour,
     }
     for name, value in rates.items():
         if value is not None and (value < 0 or math.isnan(value)):
@@ -154,6 +190,15 @@ def _validate(price: PriceInput) -> PriceInput:
         effective = to_utc_iso(price.effective_from) or utc_now_iso()
     except ValueError as exc:
         raise PriceValidationError(f"effective_from is not an ISO date/time: {price.effective_from}") from exc
+    try:
+        ends = to_utc_iso(price.effective_to)
+    except ValueError as exc:
+        raise PriceValidationError(f"effective_to is not an ISO date/time: {price.effective_to}") from exc
+    if ends is not None and ends <= effective:
+        raise PriceValidationError("effective_to must be later than effective_from")
+    unit = (price.billing_unit or UNIT_TOKEN).strip().lower()
+    if unit not in BILLING_UNITS:
+        raise PriceValidationError(f"billing_unit must be one of {', '.join(BILLING_UNITS)}")
     return PriceInput(
         model=model,
         provider=(price.provider or infer_provider(model)).strip().lower(),
@@ -174,6 +219,9 @@ def _validate(price: PriceInput) -> PriceInput:
         long_output_per_million=price.long_output_per_million,
         currency="USD",
         note=price.note,
+        effective_to=ends,
+        storage_per_million_hour=price.storage_per_million_hour,
+        billing_unit=unit,
     )
 
 
@@ -192,6 +240,9 @@ def _row_to_price(row: Mapping[str, Any]) -> ModelPrice:
         effective_from=row["effective_from"],
         price_id=row["price_id"],
         currency=row["currency"] or "USD",
+        effective_to=row["effective_to"],
+        storage_per_million_hour=row["storage_per_million_hour"],
+        billing_unit=row["billing_unit"] or UNIT_TOKEN,
     )
 
 
@@ -202,8 +253,9 @@ def _insert(
     cursor = conn.execute(
         f"{verb} INTO llm_model_prices (model, provider, source, effective_from, currency, input_per_million, "
         "cached_input_per_million, output_per_million, cache_write_per_million, long_context_threshold, "
-        "long_input_per_million, long_cached_input_per_million, long_output_per_million, note, created_by, created_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "long_input_per_million, long_cached_input_per_million, long_output_per_million, note, created_by, created_at, "
+        "effective_to, storage_per_million_hour, billing_unit) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             price.model,
             price.provider,
@@ -221,6 +273,9 @@ def _insert(
             price.note,
             created_by,
             utc_now_iso(),
+            price.effective_to,
+            price.storage_per_million_hour,
+            price.billing_unit,
         ),
     )
     return cursor.lastrowid if cursor.rowcount else None
@@ -243,7 +298,42 @@ def _seed_entry(entry: Mapping[str, Any], default_effective: str | None) -> Pric
         long_cached_input_per_million=entry.get("long_cached_input"),
         long_output_per_million=entry.get("long_output"),
         note=entry.get("note"),
+        effective_to=entry.get("effective_to"),
+        storage_per_million_hour=entry.get("storage_per_hour"),
+        billing_unit=entry.get("billing_unit") or UNIT_TOKEN,
     )
+
+
+def _fill_seed_columns(conn: sqlite3.Connection, price: PriceInput) -> int:
+    """Give an existing seed row the columns added later (storage rate, unit, end).
+
+    Seed rows are insert-only by key, so without this a database seeded before
+    a column existed would never get, e.g., the context-cache storage rate.
+    Only empty values are filled; rates already stored are never changed.
+    """
+    cursor = conn.execute(
+        "UPDATE llm_model_prices SET "
+        "storage_per_million_hour = COALESCE(storage_per_million_hour, ?), "
+        "effective_to = COALESCE(effective_to, ?), "
+        "billing_unit = CASE WHEN ? != 'token' AND billing_unit = 'token' THEN ? ELSE billing_unit END "
+        "WHERE model = ? AND provider = ? AND source = ? AND effective_from = ? AND ("
+        "(storage_per_million_hour IS NULL AND ? IS NOT NULL) OR (effective_to IS NULL AND ? IS NOT NULL) "
+        "OR (? != 'token' AND billing_unit = 'token'))",
+        (
+            price.storage_per_million_hour,
+            price.effective_to,
+            price.billing_unit,
+            price.billing_unit,
+            price.model,
+            price.provider,
+            SOURCE_SEED,
+            price.effective_from,
+            price.storage_per_million_hour,
+            price.effective_to,
+            price.billing_unit,
+        ),
+    )
+    return cursor.rowcount
 
 
 def apply_seed(conn: sqlite3.Connection, seed_file: str | Path | None) -> int:
@@ -265,6 +355,8 @@ def apply_seed(conn: sqlite3.Connection, seed_file: str | Path | None) -> int:
             continue
         if _insert(conn, price, source=SOURCE_SEED, created_by="seed", ignore=True):
             added += 1
+        else:
+            added += _fill_seed_columns(conn, price)
     for alias, model in (data.get("aliases") or {}).items():
         cursor = conn.execute(
             "INSERT OR IGNORE INTO llm_model_aliases (alias, model, note, created_by, created_at) "
@@ -320,14 +412,43 @@ def delete_alias(db_path: str, alias: str) -> bool:
         )
 
 
-def _implausible(reference: Mapping[str, Any], candidate: PriceInput, max_change: float) -> str | None:
-    """Why ``candidate`` looks like a misread SKU compared with ``reference``, or None."""
-    if max_change <= 0:
-        return None
-    for label, col in (("input", "input_per_million"), ("output", "output_per_million")):
+_RATE_EPSILON = 1e-12
+
+
+def _insane(candidate: PriceInput) -> str | None:
+    """Why ``candidate`` cannot be a real token price (cached <= input <= output), or None."""
+    cached, inp, out = (
+        candidate.cached_input_per_million,
+        candidate.input_per_million,
+        candidate.output_per_million,
+    )
+    if cached is not None and cached > inp + _RATE_EPSILON:
+        return f"cached input {cached} is above input {inp} per 1M"
+    if inp > out + _RATE_EPSILON:
+        return f"input {inp} is above output {out} per 1M"
+    return None
+
+
+def _implausible(
+    reference: Mapping[str, Any], candidate: PriceInput, max_change: float, hold_change: float = 0.0
+) -> str | None:
+    """Why ``candidate`` should not be applied automatically compared with ``reference``, or None.
+
+    ``max_change``: a ratio beyond this is a misread SKU. ``hold_change``: a relative
+    move beyond this (0.25 = 25%) waits for a person to confirm it.
+    """
+    for label, col in (
+        ("input", "input_per_million"),
+        ("cached input", "cached_input_per_million"),
+        ("output", "output_per_million"),
+    ):
         old, new = reference[col], getattr(candidate, col)
-        if old and new and not (1 / max_change <= new / old <= max_change):
+        if not old or not new:
+            continue
+        if max_change > 0 and not (1 / max_change <= new / old <= max_change):
             return f"{label} {old} -> {new} per 1M is more than {max_change:g}x"
+        if hold_change > 0 and abs(new - old) / old > hold_change + _RATE_EPSILON:
+            return f"{label} {old} -> {new} per 1M moved more than {hold_change:.0%}"
     return None
 
 
@@ -336,6 +457,7 @@ def record_catalog_prices(
     prices: Mapping[str, ModelPrice] | Iterable[tuple[str, ModelPrice]],
     *,
     max_change: float = 5.0,
+    hold_change: float = 0.0,
 ) -> int:
     """Store catalog prices that differ from the latest catalog price of the same model and provider.
 
@@ -343,19 +465,45 @@ def record_catalog_prices(
     price they were billed at. Several workers may run this at once: the check and the
     insert share one write transaction, so a change is stored once.
 
-    A price more than ``max_change`` times above or below the price stored for that
-    model and provider (catalog, else seed/manual) is not stored: a SKU Google
-    reworded can parse to a wrong number, and a wrong price would silently skew every
-    cost. It is logged as an error so a person can add it by hand if it is real.
-    Returns the number of prices stored.
+    A price is held (not stored, kept in ``llm_model_price_holds`` and shown on
+    /pricing/status) when it breaks cached <= input <= output, when it is more than
+    ``max_change`` times above or below the price stored for that model and provider
+    (catalog, else seed/manual), or when it moved more than ``hold_change`` (a
+    fraction). A SKU Google reworded can parse to a wrong number, and a wrong price
+    would silently skew every cost, so a big move waits for a person: they confirm
+    it by adding it with POST /pricing/models. Returns the number of prices stored.
     """
     items = list(prices.items()) if isinstance(prices, Mapping) else list(prices)
     with write_transaction(db_path, rows=True) as conn:
         now = utc_now_iso()
-        return sum(_store_catalog_price(conn, model, price, now, max_change) for model, price in items)
+        return sum(_store_catalog_price(conn, model, price, now, max_change, hold_change) for model, price in items)
 
 
-def _store_catalog_price(conn: sqlite3.Connection, model: str, p: ModelPrice, now: str, max_change: float) -> bool:
+def _hold(conn: sqlite3.Connection, candidate: PriceInput, reason: str, now: str) -> None:
+    proposed = {
+        "input_per_million": candidate.input_per_million,
+        "cached_input_per_million": candidate.cached_input_per_million,
+        "output_per_million": candidate.output_per_million,
+        "long_input_per_million": candidate.long_input_per_million,
+        "long_cached_input_per_million": candidate.long_cached_input_per_million,
+        "long_output_per_million": candidate.long_output_per_million,
+    }
+    conn.execute(
+        "INSERT INTO llm_model_price_holds (model, provider, reason, proposed_json, first_seen_at, last_seen_at) "
+        "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(model, provider) DO UPDATE SET reason = excluded.reason, "
+        "first_seen_at = CASE WHEN proposed_json = excluded.proposed_json THEN first_seen_at "
+        "ELSE excluded.first_seen_at END, proposed_json = excluded.proposed_json, last_seen_at = excluded.last_seen_at",
+        (candidate.model, candidate.provider, reason, json.dumps(proposed, sort_keys=True), now, now),
+    )
+
+
+def _release_hold(conn: sqlite3.Connection, model: str, provider: str) -> None:
+    conn.execute("DELETE FROM llm_model_price_holds WHERE model = ? AND provider = ?", (model, provider))
+
+
+def _store_catalog_price(
+    conn: sqlite3.Connection, model: str, p: ModelPrice, now: str, max_change: float, hold_change: float = 0.0
+) -> bool:
     name = normalize_model_name(model)
     provider = (p.provider or infer_provider(name)).strip().lower()
     candidate = PriceInput(
@@ -378,6 +526,7 @@ def _store_catalog_price(conn: sqlite3.Connection, model: str, p: ModelPrice, no
         (name, provider, SOURCE_CATALOG),
     ).fetchone()
     if latest is not None and _same_rates(latest, candidate):
+        _release_hold(conn, name, provider)
         return False
     reference = (
         latest
@@ -387,16 +536,20 @@ def _store_catalog_price(conn: sqlite3.Connection, model: str, p: ModelPrice, no
             (name, provider, now),
         ).fetchone()
     )
-    problem = _implausible(reference, candidate, max_change) if reference is not None else None
+    problem = _insane(candidate) or (
+        _implausible(reference, candidate, max_change, hold_change) if reference is not None else None
+    )
     if problem:
+        _hold(conn, candidate, problem, now)
         logger.error(
-            "Pricing: ignored catalog price for %s %s (%s); check Google's pricing page and add it "
-            "with POST /analytics/pricing/models if it is real",
+            "Pricing: held catalog price for %s %s (%s); not applied. Check Google's pricing page and "
+            "add it with POST /analytics/pricing/models if it is real",
             provider,
             name,
             problem,
         )
         return False
+    _release_hold(conn, name, provider)
     if not _insert(conn, _validate(candidate), source=SOURCE_CATALOG, created_by="catalog", ignore=True):
         return False
     if latest is None:
@@ -464,6 +617,50 @@ def list_aliases(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     return _dicts(conn, "SELECT * FROM llm_model_aliases ORDER BY alias")
 
 
+def held_catalog_prices(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """Catalog prices waiting for a person to confirm them, newest first."""
+    try:
+        rows = _dicts(conn, "SELECT * FROM llm_model_price_holds ORDER BY last_seen_at DESC")
+    except sqlite3.OperationalError:
+        return []
+    for row in rows:
+        row["proposed"] = json.loads(row.pop("proposed_json") or "{}")
+    return rows
+
+
+def manual_prices_behind_catalog(conn: sqlite3.Connection, now: str | None = None) -> list[dict[str, Any]]:
+    """Open-ended manual prices that a newer, different catalog price exists for.
+
+    A manual price always wins, so when Google changes its list price after an
+    admin entered one, the dashboard keeps the old manual rate. These are
+    reported (and logged on reload) so the admin can end the manual price with
+    ``effective_to`` or confirm it is a contract rate.
+    """
+    now = now or utc_now_iso()
+    try:
+        rows = _dicts(
+            conn,
+            "SELECT m.model, m.provider, m.price_id AS manual_price_id, m.effective_from AS manual_from, "
+            "m.input_per_million AS manual_input, m.output_per_million AS manual_output, "
+            "c.price_id AS catalog_price_id, c.effective_from AS catalog_from, "
+            "c.input_per_million AS catalog_input, c.output_per_million AS catalog_output "
+            "FROM llm_model_prices m JOIN llm_model_prices c "
+            "ON c.model = m.model AND c.provider = m.provider AND c.source = ? "
+            "AND c.effective_from > m.effective_from AND c.effective_from <= ? "
+            "AND (c.effective_to IS NULL OR c.effective_to > ?) "
+            "WHERE m.source = ? AND m.effective_from <= ? AND (m.effective_to IS NULL OR m.effective_to > ?) "
+            "AND (abs(c.input_per_million - m.input_per_million) > 1e-12 "
+            "  OR abs(c.output_per_million - m.output_per_million) > 1e-12) "
+            "AND c.effective_from = (SELECT MAX(effective_from) FROM llm_model_prices x "
+            "  WHERE x.model = m.model AND x.provider = m.provider AND x.source = ? AND x.effective_from <= ?) "
+            "ORDER BY m.model, m.provider",
+            (SOURCE_CATALOG, now, now, SOURCE_MANUAL, now, now, SOURCE_CATALOG, now),
+        )
+    except sqlite3.OperationalError:
+        return []
+    return rows
+
+
 def last_catalog_change(conn: sqlite3.Connection) -> str | None:
     """When a catalog price was last stored (a Google price change or first read)."""
     row = conn.execute("SELECT MAX(created_at) FROM llm_model_prices WHERE source = ?", (SOURCE_CATALOG,)).fetchone()
@@ -483,9 +680,23 @@ def load_price_book(db_path: str) -> tuple[Any, ...] | None:
             fingerprint = registry_fingerprint(conn)
             rows = conn.execute("SELECT * FROM llm_model_prices").fetchall()
             aliases = {r["alias"]: r["model"] for r in conn.execute("SELECT alias, model FROM llm_model_aliases")}
+            behind = manual_prices_behind_catalog(conn)
     except sqlite3.OperationalError as exc:
         if "no such table" in str(exc):
             return None
         raise
     install_price_versions(((r["model"], _row_to_price(r)) for r in rows), aliases=aliases, source="price registry")
+    for row in behind:
+        logger.warning(
+            "Pricing: manual price %s for %s %s (input %s, output %s per 1M) still overrides a newer catalog "
+            "price (input %s, output %s, effective %s). Add effective_to to the manual price if it should end.",
+            row["manual_price_id"],
+            row["provider"],
+            row["model"],
+            row["manual_input"],
+            row["manual_output"],
+            row["catalog_input"],
+            row["catalog_output"],
+            row["catalog_from"],
+        )
     return fingerprint

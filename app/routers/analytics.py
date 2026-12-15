@@ -254,6 +254,9 @@ def pricing_status(q: Queries) -> schemas.PricingStatusResponse:
         unpriced_models=[schemas.UnpricedModel(**m) for m in waiting],
         unpriced_steps=q.pricing.count_unpriced_steps(),
         telemetry=writer.status() if writer is not None else None,
+        **q.pricing.health(),
+        held_catalog_prices=q.pricing.held_catalog_prices(),
+        manual_prices_behind_catalog=q.pricing.manual_prices_behind_catalog(),
     )
 
 

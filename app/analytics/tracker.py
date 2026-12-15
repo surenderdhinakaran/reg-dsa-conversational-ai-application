@@ -11,6 +11,14 @@ How it fits together:
   (or on a thread that did not inherit the context) are ignored.
 - ``finish`` builds the turn and step rows and queues them on the background
   writer.
+- Work a step hands to a background thread (the user-profile refresh) is
+  wrapped with ``bind_to_current_step``: its calls still belong to that step.
+  A call that lands after the turn finished re-submits the whole turn (writes
+  are idempotent upserts), so late costs still reach the question's total.
+- Besides chat calls, a step can record embeddings (``record_embedding``,
+  billed per character) and context-cache creation and storage
+  (``record_cache_create`` / ``record_cache_storage``). Each is one row in the
+  call table with its ``call_kind``.
 
 Every public entry point swallows its own errors: telemetry must never fail or
 slow down a chat turn.
@@ -30,7 +38,17 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .db import non_negative_int, utc_now_iso
-from .pricing.book import CostResult, TokenUsage, cost_for_call, model_name_candidates
+from .pricing.book import (
+    KIND_CACHE_CREATE,
+    KIND_CACHE_STORAGE,
+    KIND_EMBEDDING,
+    KIND_LLM,
+    NON_STANDARD_TIERS,
+    CostResult,
+    TokenUsage,
+    cost_for_call,
+    model_name_candidates,
+)
 from .providers import UNKNOWN, infer_provider, read_response
 from .writer import get_default_writer
 
@@ -79,6 +97,9 @@ class LLMCall:
     error: str | None = None
     call_id: str = field(default_factory=lambda: uuid.uuid4().hex)
     created_at: str = field(default_factory=utc_now_iso)
+    kind: str = KIND_LLM
+    billed_units: float = 0.0  # characters (embedding) or token-hours (cache storage)
+    extra: dict[str, Any] = field(default_factory=dict)
 
     @property
     def billed_model(self) -> str:
@@ -116,6 +137,9 @@ class LLMCall:
             "latency_seconds": None if self.latency_seconds is None else round(self.latency_seconds, 4),
             "status": self.status,
             "created_at": self.created_at,
+            "kind": self.kind,
+            **({"billed_units": self.billed_units} if self.billed_units else {}),
+            **self.extra,
             **({"error": _truncate(self.error, 500)} if self.error else {}),
         }
 
@@ -133,10 +157,13 @@ class StepRecord:
     llm_calls: list[LLMCall] = field(default_factory=list)
     detail: dict[str, Any] = field(default_factory=dict)
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    owner: TurnTelemetryTracker | None = field(default=None, repr=False, compare=False)
 
     def add_call(self, call: LLMCall) -> None:
         with self.lock:
             self.llm_calls.append(call)
+        if self.owner is not None:
+            self.owner.call_added()
 
     def totals(self) -> TokenUsage:
         with self.lock:
@@ -187,6 +214,51 @@ class StepRecord:
 
 
 _current_step: ContextVar[StepRecord | None] = ContextVar("analytics_current_step", default=None)
+# Kind given to chat calls recorded in this context (e.g. "profile_refresh").
+_call_kind: ContextVar[str | None] = ContextVar("analytics_call_kind", default=None)
+_warned_tiers: set[str] = set()
+
+
+def current_step() -> StepRecord | None:
+    """The step calls are attributed to right now, if any."""
+    return _current_step.get()
+
+
+def current_tracker() -> TurnTelemetryTracker | None:
+    step = _current_step.get()
+    return step.owner if step is not None else None
+
+
+def bind_to_current_step(fn: Callable[..., Any], *, kind: str | None = None) -> Callable[..., Any]:
+    """Wrap ``fn`` so calls it makes on another thread count on the current step.
+
+    Capture happens now (on the node's thread); the wrapper may run later on a
+    thread pool. Its calls are recorded with ``kind`` (e.g. ``profile_refresh``)
+    and, if the turn already finished, re-submit it with the new cost.
+    """
+    step = _current_step.get()
+
+    def bound(*args: Any, **kwargs: Any) -> Any:
+        step_token = _current_step.set(step)
+        kind_token = _call_kind.set(kind)
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            _call_kind.reset(kind_token)
+            _current_step.reset(step_token)
+
+    bound.__name__ = getattr(fn, "__name__", "bound")
+    return bound
+
+
+def _note_tier(service_tier: str | None) -> None:
+    if service_tier in NON_STANDARD_TIERS and service_tier not in _warned_tiers:
+        _warned_tiers.add(service_tier)
+        logger.warning(
+            "Analytics: calls are served on the %s tier but priced at standard list rates; "
+            "see non_standard_tier_calls on /pricing/status",
+            service_tier,
+        )
 
 
 def _resolve_provider(provider: str | None, requested: str | None, served: str | None) -> str:
@@ -207,6 +279,7 @@ def record_llm_usage(
     response_model: str | None = None,
     provider: str | None = None,
     service_tier: str | None = None,
+    kind: str | None = None,
 ) -> None:
     """Attribute one LLM call to the step currently running. No-op outside a step.
 
@@ -227,13 +300,145 @@ def record_llm_usage(
             usage=usage,
             cost=CostResult(cost_usd=0.0, priced=False, price_key=None),
             latency_seconds=latency_seconds,
+            kind=kind or _call_kind.get() or KIND_LLM,
         )
         call.cost = cost_for_call(billed, usage, call.created_at, call.provider, service_tier)
         if served and model_was_rerouted(model, served):
             logger.info("Analytics: model %s was served by %s; cost follows %s", model, served, served)
+        _note_tier(service_tier)
         step.add_call(call)
     except Exception:
         logger.debug("Analytics: record_llm_usage failed", exc_info=True)
+
+
+def billable_characters(text: str | None) -> int:
+    """Characters Google bills a text embedding for: UTF-8 code points, whitespace excluded."""
+    return sum(1 for ch in text or "" if not ch.isspace())
+
+
+def _record_unit_call(
+    kind: str,
+    model: str | None,
+    units: float,
+    *,
+    provider: str | None,
+    latency_seconds: float | None = None,
+    extra: dict[str, Any] | None = None,
+    step: StepRecord | None = None,
+) -> str | None:
+    step = step or _current_step.get()
+    if step is None:
+        return None
+    call = LLMCall(
+        requested_model=model or "",
+        provider=_resolve_provider(provider, model, None),
+        usage=TokenUsage(),
+        cost=CostResult(cost_usd=0.0, priced=False, price_key=None),
+        latency_seconds=latency_seconds,
+        kind=kind,
+        billed_units=float(units),
+        extra=dict(extra or {}),
+    )
+    call.cost = cost_for_call(
+        call.billed_model, call.usage, call.created_at, call.provider, None, kind=kind, units=units
+    )
+    step.add_call(call)
+    return call.call_id
+
+
+def record_embedding(
+    model: str | None, texts: str | list[str], latency_seconds: float | None = None, *, provider: str | None = None
+) -> None:
+    """Record one embedding request (billed per character) on the current step. Never raises."""
+    try:
+        items = [texts] if isinstance(texts, str) else list(texts or [])
+        chars = sum(billable_characters(t) for t in items)
+        _record_unit_call(
+            KIND_EMBEDDING,
+            model,
+            chars,
+            provider=provider,
+            latency_seconds=latency_seconds,
+            extra={"texts": len(items)},
+        )
+    except Exception:
+        logger.debug("Analytics: record_embedding failed", exc_info=True)
+
+
+def record_cache_create(
+    model: str | None, tokens: int, latency_seconds: float | None = None, *, provider: str | None = None
+) -> None:
+    """Record creating a context cache: its tokens are billed once at the input rate. Never raises."""
+    try:
+        record_llm_usage(
+            model,
+            TokenUsage(input_cache_write=non_negative_int(tokens)),
+            latency_seconds,
+            provider=provider,
+            kind=KIND_CACHE_CREATE,
+        )
+    except Exception:
+        logger.debug("Analytics: record_cache_create failed", exc_info=True)
+
+
+def record_cache_storage(model: str | None, tokens: int, hours: float, *, provider: str | None = None) -> str | None:
+    """Record storing ``tokens`` in a context cache for ``hours``. Returns the call id. Never raises.
+
+    Recorded for the full TTL at creation; ``store.settle_cache_storage`` shortens it
+    when the cache is deleted early.
+    """
+    try:
+        tokens = non_negative_int(tokens)
+        return _record_unit_call(
+            KIND_CACHE_STORAGE,
+            model,
+            tokens * hours,
+            provider=provider,
+            extra={"cache_tokens": tokens, "storage_hours": round(hours, 6)},
+        )
+    except Exception:
+        logger.debug("Analytics: record_cache_storage failed", exc_info=True)
+        return None
+
+
+class StandaloneStep:
+    """Collect calls made outside any question (admin ingest) and store them on exit.
+
+    They are kept under ``store.STANDALONE_TURN_ID`` so they never change the
+    dashboard totals; /pricing/status reports them.
+    """
+
+    def __init__(self, name: str, db_path: str | None = None) -> None:
+        self.step = StepRecord(
+            step_id=uuid.uuid4().hex,
+            step_order=0,
+            step_name=name,
+            created_at=utc_now_iso(),
+            started=time.perf_counter(),
+        )
+        self._db_path = db_path
+        self._token: Any = None
+
+    def __enter__(self) -> StepRecord:
+        self._token = _current_step.set(self.step)
+        return self.step
+
+    def __exit__(self, *exc: object) -> None:
+        _current_step.reset(self._token)
+        try:
+            if not self.step.llm_calls:
+                return
+            from .store import write_standalone_calls
+
+            db_path = self._db_path
+            if db_path is None:
+                from ..config import settings
+
+                db_path = settings.chat_history_db
+            self.step.status = "success" if exc[0] is None else "error"
+            write_standalone_calls(db_path, self.step.to_row(""))
+        except Exception:
+            logger.debug("Analytics: storing standalone calls failed", exc_info=True)
 
 
 def record_llm_failure(
@@ -258,6 +463,7 @@ def record_llm_failure(
                 latency_seconds=latency_seconds,
                 status="error",
                 error=message,
+                kind=_call_kind.get() or KIND_LLM,
             )
         )
     except Exception:
@@ -375,8 +581,10 @@ class TurnTelemetryTracker:
         self._started = clock()
         self._steps: list[StepRecord] = []
         self._state: dict[str, Any] = {}
-        self._lock = threading.Lock()
+        # Re-entrant: finish() builds records (which reads steps) while holding it.
+        self._lock = threading.RLock()
         self._finished = False
+        self._final: dict[str, Any] | None = None  # status inputs and latency frozen at finish
         writer_obj = self._get_writer()
         if writer_obj is not None and hasattr(writer_obj, "begin_turn"):
             try:
@@ -422,6 +630,7 @@ class TurnTelemetryTracker:
                     step_name=name,
                     created_at=utc_now_iso(),
                     started=self._clock(),
+                    owner=self,
                 )
                 self._steps.append(step)
             return step
@@ -505,6 +714,11 @@ class TurnTelemetryTracker:
         name = _SUBJECT_NOISE_RE.sub("", match.group(1).upper()).strip("_")
         return name.replace("_", " ").title() or None
 
+    def _latency(self) -> float:
+        if self._final is not None:
+            return self._final["latency"]
+        return round(max(0.0, self._clock() - self._started), 4)
+
     def build_records(
         self,
         error: BaseException | None = None,
@@ -534,7 +748,7 @@ class TurnTelemetryTracker:
             "status": self._status(error, cancelled),
             "has_sql_repaired": int(bool(repaired)),
             "is_follow_up": int(self._state.get("intent") == "follow_up"),
-            "total_latency_seconds": round(max(0.0, self._clock() - self._started), 4),
+            "total_latency_seconds": self._latency(),
             "total_tokens": uncached + cached + thinking + answer,
             "input_tokens_uncached": uncached,
             "input_tokens_cached": cached,
@@ -560,17 +774,34 @@ class TurnTelemetryTracker:
             with self._lock:
                 if self._finished:
                     return None
+                if final_state:
+                    self.observe_state(final_state)
+                self._final = {"error": error, "cancelled": cancelled, "latency": self._latency()}
                 self._finished = True
-            if final_state:
-                self.observe_state(final_state)
-            turn, steps = self.build_records(error=error, cancelled=cancelled)
-            writer = self._get_writer()
-            if writer is not None:
-                writer.submit(turn, steps)
-            return turn
+                return self._submit()
         except Exception:
             logger.warning("Analytics: failed to finish turn %s", self.turn_id, exc_info=True)
             return None
+
+    def _submit(self) -> dict[str, Any] | None:
+        """Build and queue the whole turn. Caller holds ``self._lock`` and the turn is finished."""
+        final = self._final or {}
+        turn, steps = self.build_records(error=final.get("error"), cancelled=bool(final.get("cancelled")))
+        writer = self._get_writer()
+        if writer is not None:
+            writer.submit(turn, steps)
+        return turn
+
+    def call_added(self) -> None:
+        """A step got a call. After finish (a background call), write the turn again."""
+        try:
+            with self._lock:
+                if not self._finished:
+                    return
+                self._submit()
+            logger.debug("Analytics: late call re-submitted turn %s", self.turn_id)
+        except Exception:
+            logger.debug("Analytics: re-submitting turn %s failed", self.turn_id, exc_info=True)
 
 
 # --------------------------------------------------------------------------- graph hook

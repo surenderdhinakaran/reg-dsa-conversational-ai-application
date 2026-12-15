@@ -212,7 +212,8 @@ _CALLS_CTE = """
             c.output_tokens_answer AS out_answer,
             c.cost_usd AS cost,
             c.priced,
-            c.status
+            c.status,
+            COALESCE(c.call_kind, 'llm') AS kind
         FROM f
         JOIN chatbot_llm_call_analytics c ON c.turn_id = f.turn_id
         WHERE (:model IS NULL OR c.billed_model = :model)
@@ -231,6 +232,9 @@ TOKENS = "in_uncached + in_cached + out_thinking + out_answer"
 FAILED = "CASE WHEN status != 'success' THEN 1 ELSE 0 END"
 SUCCEEDED = "CASE WHEN status = 'success' THEN 1 ELSE 0 END"
 UNPRICED = "CASE WHEN status = 'success' AND priced = 0 THEN 1 ELSE 0 END"
+# Requests made to the provider. Cache storage rows are a billed duration, not a
+# request, so they add cost but are not counted as calls.
+REQUEST = "CASE WHEN kind != 'cache_storage' THEN 1 ELSE 0 END"
 
 
 def filtered_turns_cte(f: AnalyticsFilters) -> tuple[str, dict[str, Any]]:

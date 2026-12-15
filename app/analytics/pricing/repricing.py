@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..db import connect, transaction
-from .book import PROVISIONED, CostResult, TokenUsage, calculate_cost, cost_for_call, has_prices
+from .book import PROVISIONED, CostResult, TokenUsage, cost_for_call, has_prices
 
 logger = logging.getLogger(__name__)
 
@@ -36,7 +36,7 @@ _EPSILON = 1e-15
 _UPDATE_CALL = (
     "UPDATE chatbot_llm_call_analytics SET cost_usd = ?, input_cost_usd = ?, cached_input_cost_usd = ?, "
     "cache_write_cost_usd = ?, output_cost_usd = ?, priced = 1, price_id = ?, price_source = ?, "
-    "input_per_million = ?, cached_input_per_million = ?, output_per_million = ? "
+    "input_per_million = ?, cached_input_per_million = ?, output_per_million = ?, unit_price_per_million = ? "
     "WHERE call_id = ? AND priced = ?"
 )
 _UPDATE_TURN_TOTAL = (
@@ -67,6 +67,7 @@ class _CallUpdate:
             snap.get("input_per_million"),
             snap.get("cached_input_per_million"),
             snap.get("output_per_million"),
+            snap.get("unit_price_per_million"),
             self.call_id,
             self.was_priced,
         )
@@ -82,8 +83,22 @@ def _usage(row: sqlite3.Row) -> TokenUsage:
     )
 
 
-def _patch_step(conn: sqlite3.Connection, step_id: str) -> str | None:
-    """Recompute a step's cost/priced flag and JSON from its call rows. Returns its turn_id."""
+def patch_step_and_turn(
+    conn: sqlite3.Connection, step_id: str, *, extra: dict[str, dict[str, Any]] | None = None
+) -> None:
+    """Roll changed call rows up into their step (row and JSON) and turn total."""
+    turn_id = _patch_step(conn, step_id, extra=extra)
+    if turn_id:
+        conn.execute(_UPDATE_TURN_TOTAL, (turn_id,))
+
+
+def _patch_step(
+    conn: sqlite3.Connection, step_id: str, *, extra: dict[str, dict[str, Any]] | None = None
+) -> str | None:
+    """Recompute a step's cost/priced flag and JSON from its call rows. Returns its turn_id.
+
+    ``extra`` maps call ids to further JSON fields to set on those calls.
+    """
     step = conn.execute(
         "SELECT turn_id, step_detail_json FROM chatbot_step_analytics WHERE step_id = ?", (step_id,)
     ).fetchone()
@@ -111,6 +126,9 @@ def _patch_step(conn: sqlite3.Connection, step_id: str) -> str | None:
             output_cost_usd=row["output_cost_usd"],
             priced=bool(row["priced"]),
         )
+        if row["billed_units"]:
+            call["billed_units"] = row["billed_units"]
+        call.update((extra or {}).get(row["call_id"]) or {})
         if row["price_id"] is not None or row["input_per_million"] is not None:
             call["price"] = {
                 **(call.get("price") or {}),
@@ -119,6 +137,11 @@ def _patch_step(conn: sqlite3.Connection, step_id: str) -> str | None:
                 "input_per_million": row["input_per_million"],
                 "cached_input_per_million": row["cached_input_per_million"],
                 "output_per_million": row["output_per_million"],
+                **(
+                    {"unit_price_per_million": row["unit_price_per_million"]}
+                    if row["unit_price_per_million"] is not None
+                    else {}
+                ),
             }
         if row["priced"] and (not was_priced or abs(old_cost - row["cost_usd"]) > 1e-15):
             call["repriced"] = True
@@ -201,7 +224,15 @@ def _batches(conn: sqlite3.Connection, where: str, params: dict[str, Any]):
 
 def _repriced(row: sqlite3.Row, force: bool) -> _CallUpdate | None:
     """The new cost of one call, or None when it still has no price or (forced) did not change."""
-    cost = cost_for_call(row["billed_model"], _usage(row), row["created_at"], row["provider"], row["service_tier"])
+    cost = cost_for_call(
+        row["billed_model"],
+        _usage(row),
+        row["created_at"],
+        row["provider"],
+        row["service_tier"],
+        kind=row["call_kind"],
+        units=row["billed_units"] or 0.0,
+    )
     if not cost.priced:
         return None
     if force and row["priced"]:
@@ -242,9 +273,15 @@ def unpriced_models_now_resolvable(conn: sqlite3.Connection) -> list[str]:
     """Billed models of unpriced calls that the current price book can now price."""
     try:
         rows = conn.execute(
-            "SELECT DISTINCT billed_model, provider FROM chatbot_llm_call_analytics "
+            "SELECT DISTINCT billed_model, provider, call_kind FROM chatbot_llm_call_analytics "
             "WHERE priced = 0 AND status = 'success'"
         ).fetchall()
     except sqlite3.OperationalError:
         return []
-    return [r[0] for r in rows if r[0] and calculate_cost(r[0], TokenUsage(input_uncached=1), provider=r[1]).priced]
+    return list(
+        dict.fromkeys(
+            r[0]
+            for r in rows
+            if r[0] and cost_for_call(r[0], TokenUsage(input_uncached=1), None, r[1], None, kind=r[2], units=1.0).priced
+        )
+    )

@@ -26,12 +26,13 @@ logger = logging.getLogger(__name__)
 from .analytics.pricing import catalog as price_catalog
 from .analytics.pricing import sync as price_sync
 from .analytics.schema import ensure_analytics_schema
-from .analytics.store import set_turn_rating
+from .analytics.store import set_turn_rating, settle_cache_storage
 from .analytics.writer import close_default_writer, get_default_writer
 from .azure_ad import AzureTokenError, verify_id_token
 from .auth import create_access_token, get_current_user, get_current_user_for_refresh, lookup_user
 from . import chat_jobs
 from .config import settings
+from .llm import delete_context_caches
 from .filter_value_resolver import FILTER_COLUMNS, FilterValueResolver
 from .pipeline import run_text2sql, run_text2sql_stream
 from .routers.analytics import router as analytics_router
@@ -132,8 +133,16 @@ async def _lifespan(_app: FastAPI):
     yield
     price_catalog.stop_default_refresher()
     price_sync.stop_default_sync()
+    # Delete this worker's context caches so their storage stops being billed.
+    settlements = delete_context_caches()
     # Graceful shutdown (deploy or gunicorn worker recycle): write what is queued.
     close_default_writer(timeout=5.0)
+    # Storage was recorded for the full TTL; shorten it to the time the caches lived.
+    for call_id, hours in settlements:
+        try:
+            settle_cache_storage(settings.chat_history_db, call_id, hours)
+        except Exception:
+            logger.exception("Settling context cache storage failed: call_id=%s", call_id)
 
 
 app = FastAPI(

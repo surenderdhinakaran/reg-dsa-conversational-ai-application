@@ -98,12 +98,13 @@ def test_a_dated_price_change_applies_from_its_date_only(db_path):
     assert calculate_cost("gemini-2.5-pro", SMALL, "2027-02-02T00:00:00+00:00", provider=VERTEX).cost_usd == pytest.approx(1.4)
 
 
-def test_vertex_call_without_a_vertex_price_falls_back_to_the_models_other_price(db_path):
-    add_price(db_path, PriceInput(model="gemini-3.8-flash", provider="google", input_per_million=0.75,
+def test_vertex_call_is_never_priced_with_another_providers_price(db_path):
+    """Borrowing the Gemini API price for a Vertex call would be confidently wrong: stay unpriced."""
+    add_price(db_path, PriceInput(model="gemini-9-flash", provider="google", input_per_million=0.75,
                                   cached_input_per_million=0.075, output_per_million=3.75, effective_from="2026-01-01"))
     price_registry.load_price_book(db_path)
-    result = calculate_cost("gemini-3.8-flash", SMALL, DEC, provider=VERTEX)
-    assert result.priced and result.price.provider == "google"  # visible in the stored price snapshot
+    assert not calculate_cost("gemini-9-flash", SMALL, DEC, provider=VERTEX).priced
+    assert calculate_cost("gemini-9-flash", SMALL, DEC, provider="google").priced
 
 
 # --------------------------------------------------------------------------- automatic updates (catalog)
@@ -286,7 +287,7 @@ def test_misread_catalog_price_is_not_stored(seeded, caplog):
     """A reworded SKU parsing to 10x the price must not skew every cost."""
     with caplog.at_level(logging.ERROR, logger="app.analytics.pricing.registry"):
         stored = record_catalog_prices(seeded, [("gemini-2.5-pro", ModelPrice(1.25, 0.125, 100.0, provider=VERTEX))])
-    assert stored == 0 and "ignored catalog price for google_vertex gemini-2.5-pro" in caplog.text
+    assert stored == 0 and "held catalog price for google_vertex gemini-2.5-pro" in caplog.text
     # A real-sized change (here +20%) is stored; the check can be turned off.
     assert record_catalog_prices(seeded, [("gemini-2.5-pro", ModelPrice(1.5, 0.15, 12.0, provider=VERTEX))]) == 1
     assert record_catalog_prices(

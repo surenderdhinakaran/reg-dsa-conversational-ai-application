@@ -5,8 +5,12 @@ Three tables, all in the chat-history database:
 - ``chatbot_turn_analytics``: one row per chat turn (question, status, totals).
 - ``chatbot_step_analytics``: one row per pipeline step; the step's LLM calls are
   also kept as JSON in ``step_detail_json`` (the journal format).
-- ``chatbot_llm_call_analytics``: one row per LLM request, derived from that JSON
-  on every write. Cost queries read this table.
+- ``chatbot_llm_call_analytics``: one row per billed item, derived from that JSON
+  on every write. Cost queries read this table. ``call_kind`` says what it is:
+  ``llm`` (a chat request), ``profile_refresh`` (background profile summary),
+  ``embedding`` (priced per character), ``cache_create`` (tokens written to a
+  context cache) or ``cache_storage`` (cache token-hours). ``billed_units`` holds
+  the characters or token-hours of the last two, priced at ``unit_price_per_million``.
 
 ``ensure_analytics_schema`` is idempotent and safe to run from several workers.
 """
@@ -104,6 +108,9 @@ CALL_COLUMNS = (
     "cached_input_per_million",
     "output_per_million",
     "created_at",
+    "call_kind",
+    "billed_units",
+    "unit_price_per_million",
 )
 
 _SCHEMA = (
@@ -196,7 +203,10 @@ _SCHEMA = (
         input_per_million REAL,
         cached_input_per_million REAL,
         output_per_million REAL,
-        created_at TEXT NOT NULL
+        created_at TEXT NOT NULL,
+        call_kind TEXT NOT NULL DEFAULT 'llm',
+        billed_units REAL NOT NULL DEFAULT 0,
+        unit_price_per_million REAL
     )
     """,
     "CREATE INDEX IF NOT EXISTS idx_call_analytics_turn ON chatbot_llm_call_analytics(turn_id, step_id, call_order)",
@@ -215,9 +225,15 @@ _ADDED_TURN_COLUMNS: tuple[tuple[str, str], ...] = (
     ("answer_text", "TEXT"),
 )
 _ADDED_STEP_COLUMNS: tuple[tuple[str, str], ...] = (("priced", "INTEGER NOT NULL DEFAULT 1"),)
-_ADDED_CALL_COLUMNS: tuple[tuple[str, str], ...] = (("service_tier", "TEXT"),)
+_ADDED_CALL_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("service_tier", "TEXT"),
+    ("call_kind", "TEXT NOT NULL DEFAULT 'llm'"),
+    ("billed_units", "REAL NOT NULL DEFAULT 0"),
+    ("unit_price_per_million", "REAL"),
+)
 _POST_MIGRATION = (
     "CREATE INDEX IF NOT EXISTS idx_step_analytics_unpriced ON chatbot_step_analytics(priced) WHERE priced = 0",
+    "CREATE INDEX IF NOT EXISTS idx_call_analytics_kind ON chatbot_llm_call_analytics(call_kind, created_at)",
 )
 
 
@@ -348,6 +364,9 @@ def call_rows_for_step(step: dict[str, Any]) -> list[tuple[Any, ...]]:
             "cached_input_per_million": float_or_none(price.get("cached_input_per_million")),
             "output_per_million": float_or_none(price.get("output_per_million")),
             "created_at": call.get("created_at") or step.get("created_at") or utc_now_iso(),
+            "call_kind": call.get("kind") or "llm",
+            "billed_units": float_or_none(call.get("billed_units")) or 0.0,
+            "unit_price_per_million": float_or_none(price.get("unit_price_per_million")),
         }
         rows.append(tuple(record[c] for c in CALL_COLUMNS))
     return rows
