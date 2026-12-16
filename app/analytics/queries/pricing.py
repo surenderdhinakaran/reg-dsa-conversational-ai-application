@@ -114,6 +114,14 @@ class PricingRepository(Repository):
                 "WHERE turn_id = ? AND created_at >= ?",
                 (STANDALONE_TURN_ID, since),
             ).fetchone()
+            standalone_by_step = {
+                r[0]: {"calls": r[1], "cost_usd": round(r[2] or 0.0, 9)}
+                for r in self._conn.execute(
+                    "SELECT step_name, COUNT(*), COALESCE(SUM(cost_usd), 0) FROM chatbot_llm_call_analytics "
+                    "WHERE turn_id = ? AND created_at >= ? GROUP BY step_name ORDER BY step_name",
+                    (STANDALONE_TURN_ID, since),
+                )
+            }
         except sqlite3.Error:
             return {}
         return {
@@ -125,6 +133,7 @@ class PricingRepository(Repository):
                 "calls": int(standalone[0] or 0),
                 "cost_usd": round(standalone[1] or 0.0, 9),
                 "window_days": days,
+                "by_step": standalone_by_step,
             },
         }
 

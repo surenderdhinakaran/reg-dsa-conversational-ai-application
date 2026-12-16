@@ -19,6 +19,7 @@ from .analytics.tracker import (
     build_usage_callback,
     current_step,
     current_tracker,
+    estimate_tokens,
     record_cache_create,
     record_cache_storage,
     record_llm_failure,
@@ -167,6 +168,12 @@ class DirectGenAIChat:
                 return None
             usage = getattr(cache, "usage_metadata", None)
             tokens = getattr(usage, "total_token_count", None) or 0
+            if not tokens:
+                # No token count returned: estimate it so creation and storage are not costed at $0.
+                tokens = estimate_tokens(system_instruction)
+                logger.warning(
+                    "Context cache %s returned no token count; costing an estimated %d tokens", name, tokens
+                )
             logger.info(
                 "Context cache created: model=%s name=%s chars=%d tokens=%s ttl=%ds",
                 self._model,

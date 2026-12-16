@@ -48,7 +48,28 @@
       "input": 1.5,
       "cached_input": 0.15,
       "output": 7.5,
-      "note": "Vertex AI standard on-demand list price (Cloud Billing catalog, Dec 2026)."
+      "note": "Vertex AI standard on-demand list price (Cloud Billing catalog, Dec 2026).",
+      "storage_per_hour": 1.0
+    },
+    {
+      "model": "gemini-3.8-flash",
+      "provider": "google_vertex",
+      "effective_from": "2026-10-20T00:00:00Z",
+      "input": 0.75,
+      "cached_input": 0.075,
+      "output": 3.75,
+      "storage_per_hour": 1.0,
+      "note": "Vertex AI introductory price through 31 Dec 2026 (Vertex AI pricing page, checked 16 Dec 2026). Dated from the Gemini 2.5 retirement on Vertex (20 Oct 2026)."
+    },
+    {
+      "model": "gemini-3.8-flash",
+      "provider": "google_vertex",
+      "effective_from": "2027-01-01T00:00:00Z",
+      "input": 1.5,
+      "cached_input": 0.15,
+      "output": 7.5,
+      "storage_per_hour": 1.0,
+      "note": "Vertex AI list price from 1 Jan 2027."
     },
     {
       "model": "gemini-3.5-flash",
@@ -56,7 +77,8 @@
       "input": 1.5,
       "cached_input": 0.15,
       "output": 9.0,
-      "note": "Vertex AI standard on-demand list price (Cloud Billing catalog, Dec 2026)."
+      "note": "Vertex AI standard on-demand list price (Cloud Billing catalog, Dec 2026).",
+      "storage_per_hour": 1.0
     },
     {
       "model": "gemini-3.5-flash-lite",
@@ -64,7 +86,8 @@
       "input": 0.3,
       "cached_input": 0.03,
       "output": 2.5,
-      "note": "Vertex AI standard on-demand list price (Cloud Billing catalog, Dec 2026)."
+      "note": "Vertex AI standard on-demand list price (Cloud Billing catalog, Dec 2026).",
+      "storage_per_hour": 1.0
     },
     {
       "model": "text-embedding-005",
@@ -92,6 +115,22 @@
       "cached_input": 0.025,
       "output": 0.025,
       "note": "Vertex AI Embeddings for Text, online, per 1M characters."
+    },
+    {
+      "model": "gemini-embedding-001",
+      "provider": "google_vertex",
+      "input": 0.15,
+      "cached_input": 0.15,
+      "output": 0.0,
+      "note": "Gemini Embedding, USD per 1M input tokens (Vertex AI pricing page, checked 16 Dec 2026). Tokens are estimated from characters; see USAGE_COST_TRACKING.md."
+    },
+    {
+      "model": "gemini-embedding-001",
+      "provider": "google",
+      "input": 0.15,
+      "cached_input": 0.15,
+      "output": 0.0,
+      "note": "Gemini Embedding, USD per 1M input tokens (Gemini API). Tokens are estimated from characters."
     },
     {
       "model": "gemini-2.5-pro",
@@ -129,7 +168,8 @@
       "provider": "google",
       "input": 0.75,
       "cached_input": 0.075,
-      "output": 3.75
+      "output": 3.75,
+      "storage_per_hour": 1.0
     },
     {
       "model": "gemini-3.8-flash",
@@ -137,14 +177,16 @@
       "effective_from": "2027-01-01T00:00:00Z",
       "input": 1.5,
       "cached_input": 0.15,
-      "output": 7.5
+      "output": 7.5,
+      "storage_per_hour": 1.0
     },
     {
       "model": "gemini-3.5-flash-lite",
       "provider": "google",
       "input": 0.3,
       "cached_input": 0.03,
-      "output": 2.5
+      "output": 2.5,
+      "storage_per_hour": 1.0
     },
     {
       "model": "gemini-2.5-flash",

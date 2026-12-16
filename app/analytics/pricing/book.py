@@ -53,6 +53,7 @@ soon as a price exists.
 from __future__ import annotations
 
 import logging
+import math
 import re
 import threading
 from collections.abc import Callable, Iterable, Mapping
@@ -79,6 +80,9 @@ KIND_CACHE_CREATE = "cache_create"
 KIND_CACHE_STORAGE = "cache_storage"
 CALL_KINDS = (KIND_LLM, KIND_PROFILE_REFRESH, KIND_EMBEDDING, KIND_CACHE_CREATE, KIND_CACHE_STORAGE)
 
+# Rough characters per Gemini token, used only when Google returns no token count
+# (token-billed embeddings, a context cache created without usage metadata).
+CHARS_PER_TOKEN_ESTIMATE = 4
 UNIT_TOKEN = "token"
 UNIT_CHARACTER = "character"
 BILLING_UNITS = (UNIT_TOKEN, UNIT_CHARACTER)
@@ -179,6 +183,7 @@ class CostResult:
     rates: tuple[float, float, float] | None = None  # (input, cached input, output) actually applied
     source: str | None = None  # set when no price row applies, e.g. "provisioned_throughput"
     unit_price_per_million: float | None = None  # embedding / cache-storage rate actually applied
+    estimated: bool = False  # cost uses an estimated quantity (no count returned by Google)
 
     def price_snapshot(self) -> dict[str, Any] | None:
         """The exact rates used, stored with the call so its cost can always be explained."""
@@ -199,6 +204,7 @@ class CostResult:
                 if self.unit_price_per_million is not None
                 else {}
             ),
+            **({"estimated": True} if self.estimated else {}),
         }
 
 
@@ -521,7 +527,8 @@ def calculate_unit_cost(
 ) -> CostResult:
     """Cost of a call billed by units other than tokens.
 
-    - ``embedding``: ``units`` characters at the input rate of a per-character price.
+    - ``embedding``: ``units`` characters at the input rate of a per-character price
+      (or, for a per-token price, an estimated ceil(characters / 4) tokens).
     - ``cache_storage``: ``units`` token-hours at ``storage_per_million_hour``.
     """
     when = to_utc_iso(at) if at is not None else utc_now_iso()
@@ -533,10 +540,12 @@ def calculate_unit_cost(
             _warn_unpriced(model, f"no {kind} price")
         return CostResult(cost_usd=0.0, priced=False, price_key=None)
     if kind == KIND_EMBEDDING:
-        if price.billing_unit != UNIT_CHARACTER:
-            _warn_unpriced(model or "", "embedding price is not per character")
-            return CostResult(cost_usd=0.0, priced=False, price_key=key)
-        return _unit_cost(key, price, units, price.input_uncached)
+        if price.billing_unit == UNIT_CHARACTER:
+            return _unit_cost(key, price, units, price.input_uncached)
+        # Gemini embedding models are billed per token, and the embeddings client
+        # returns no token count: estimate tokens from the characters sent.
+        tokens = math.ceil(units / CHARS_PER_TOKEN_ESTIMATE)
+        return replace(_unit_cost(key, price, tokens, price.input_uncached), estimated=True)
     if kind == KIND_CACHE_STORAGE:
         if price.storage_per_million_hour is None:
             if units:

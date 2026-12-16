@@ -100,11 +100,36 @@ def start_default_sync() -> RegistrySync | None:
                 reprice=reprice_unpriced_calls,
             )
             _sync.sync_once(force=True)
+            _recost_backdated_seed_prices(settings.chat_history_db)
             _sync.start()
         except Exception:
             logger.exception("Pricing: registry sync could not start")
             return None
         return _sync
+
+
+def _recost_backdated_seed_prices(db_path: str) -> None:
+    """Re-cost calls made after a newly shipped seed price took effect. Never raises."""
+    try:
+        from .catalog import _billed_names_since
+        from .registry import take_backdated_seed_prices
+        from .repricing import reprice_calls
+
+        for change in take_backdated_seed_prices():
+            recosted = sum(
+                reprice_calls(db_path, model=billed, start=change["effective_from"], force=True)["calls"]
+                for billed in _billed_names_since(db_path, change)
+            )
+            if recosted:
+                logger.warning(
+                    "Pricing: new seed price for %s %s from %s; re-costed %d calls made since then",
+                    change["provider"],
+                    change["model"],
+                    change["effective_from"],
+                    recosted,
+                )
+    except Exception:
+        logger.exception("Pricing: re-costing calls for new seed prices failed")
 
 
 def default_sync() -> RegistrySync | None:

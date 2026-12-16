@@ -75,7 +75,7 @@ the row is:
 |---|---|---|---|
 | `llm` | a chat request | tokens × the model's input / cached / output rates | the node that made it |
 | `profile_refresh` | the background user-profile summary (every Nth question) | as `llm` | `store_history` of the question that triggered it |
-| `embedding` | `text-embedding-005` query embedding | characters (whitespace excluded) × rate per 1M characters | `retrieve_context` |
+| `embedding` | the query embedding | `text-embedding-005`/`004`: characters (whitespace excluded) × rate per 1M characters. `gemini-embedding-001` (billed per token): an estimated ceil(characters / 4) tokens × the token rate, marked `estimated` in the call's price | `retrieve_context` |
 | `cache_create` | writing the static prompt into a context cache | cached tokens × the input rate | the call that created the cache |
 | `cache_storage` | keeping that cache alive | tokens × hours × `storage_per_million_hour` | same as `cache_create` |
 
@@ -92,6 +92,14 @@ the row is:
 * **Admin example ingest** (`POST .../examples`) also embeds text. It belongs to no
   question, so it is stored under `turn_id = 'standalone'`, outside the dashboard
   totals, and reported in `/pricing/status → outside_totals`.
+* **Calls outside any question are never dropped.** An LLM, embedding or cache call
+  made with no tracked step (a new call site without `track_node`, a thread started
+  without `bind_to_current_step`) is stored under `turn_id = 'standalone'` as step
+  `unattributed_call` and logged as a warning. It shows in
+  `/pricing/status → outside_totals.by_step`; a non-zero `unattributed_call` means a
+  call site to fix, not lost money.
+* **A cache created without a token count** (no `usage_metadata` returned) is costed
+  on an estimate of ceil(characters / 4) tokens, with a warning, instead of $0.
 * **Calls** in the dashboard count requests: cache storage rows add cost but not a
   call.
 * **Failed and timed-out calls** are recorded with no tokens and no cost (Google
@@ -311,7 +319,17 @@ the price book within `PRICING_RELOAD_SECONDS`.
 - If the change is recorded late, re-cost the affected window with
   `POST /pricing/reprice` (`force` plus a model and date range).
 - To ship a price with the code instead, add a dated entry to
-  `default_model_prices.json`.
+  `default_model_prices.json`. On the first start with the new file, calls made since
+  that entry's `effective_from` are re-costed automatically (logged as
+  "new seed price ... re-costed N calls").
+- **Regional endpoints.** Gemini 3 and later cost 1.1× on regional Vertex endpoints.
+  When `VERTEX_LOCATION` is a region (not `global`) and no express-mode API key is
+  used, the catalog's "Regional" SKU prices are used; otherwise the global ones.
+  The bundled seed prices are global prices.
+- **Stale prices.** `/pricing/status → catalog.stale` is true when automatic updates
+  are on but no catalog read succeeded in max(24 h, 2 × `PRICING_REFRESH_HOURS`)
+  (`catalog.last_successful_read_at`). Costs keep working on the last known prices;
+  fix the key or network.
 
 ## When a model has no price
 

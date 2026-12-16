@@ -12,6 +12,7 @@ otherwise; disabled entirely when the list is empty).
 
 from __future__ import annotations
 
+import sqlite3
 import threading
 from collections.abc import Iterator
 from contextlib import closing
@@ -25,6 +26,7 @@ from ..analytics import schemas
 from ..analytics.db import connect_read_only
 from ..analytics.pricing import registry, sync
 from ..analytics.pricing.book import SOURCE_MANUAL, current_prices, normalize_model_name, price_status
+from ..analytics.pricing.catalog import STATE_LAST_READ
 from ..analytics.pricing.repricing import reprice_calls
 from ..analytics.queries import AnalyticsQueries
 from ..analytics.queries.base import AnalyticsFilters, clean_filter_value, local_today
@@ -232,6 +234,30 @@ def conversation_detail(
 # --------------------------------------------------------------------------- health
 
 
+def _catalog_freshness() -> dict[str, Any]:
+    """Last successful catalog read by any worker, and whether prices are stale.
+
+    Stale = automatic updates are on but no read succeeded in max(24h, 2x the refresh
+    interval): costs still work, on the last known prices, until someone fixes the
+    key or network (common on a client-controlled VM).
+    """
+    if not settings.pricing_catalog_enabled:
+        return {}
+    try:
+        last = registry.get_state(settings.chat_history_db, STATE_LAST_READ)
+    except sqlite3.Error:
+        last = None
+    stale_hours = max(24.0, 2 * settings.pricing_refresh_hours)
+    stale = True
+    if last:
+        try:
+            age = datetime.now(UTC) - datetime.fromisoformat(last)
+            stale = age.total_seconds() > stale_hours * 3600
+        except ValueError:
+            stale = True
+    return {"last_successful_read_at": last, "stale": stale, "stale_after_hours": stale_hours}
+
+
 @router.get("/pricing/status", response_model=schemas.PricingStatusResponse)
 def pricing_status(q: Queries) -> schemas.PricingStatusResponse:
     """Where current prices came from, and which models still wait for a price."""
@@ -246,6 +272,7 @@ def pricing_status(q: Queries) -> schemas.PricingStatusResponse:
         "last_error": status.get("last_error"),
         "next_refresh_at": status.get("next_refresh_at"),
         "last_price_stored_at": q.pricing.last_catalog_change(),
+        **_catalog_freshness(),
     }
     return schemas.PricingStatusResponse(
         **status,

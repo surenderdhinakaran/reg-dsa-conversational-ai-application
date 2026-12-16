@@ -281,14 +281,25 @@ def record_llm_usage(
     service_tier: str | None = None,
     kind: str | None = None,
 ) -> None:
-    """Attribute one LLM call to the step currently running. No-op outside a step.
+    """Attribute one LLM call to the step currently running.
 
     ``model`` is the model requested; ``response_model`` the one the provider
-    says answered. Cost is computed on the answering model.
+    says answered. Cost is computed on the answering model. Outside a step the
+    call is still stored, as unattributed spend (see ``_unattributed``).
     """
     try:
         step = _current_step.get()
         if step is None:
+            _unattributed(
+                record_llm_usage,
+                model,
+                usage,
+                latency_seconds,
+                response_model=response_model,
+                provider=provider,
+                service_tier=service_tier,
+                kind=kind,
+            )
             return
         served = (response_model or "").strip() or None
         billed = served or model
@@ -311,6 +322,15 @@ def record_llm_usage(
         logger.debug("Analytics: record_llm_usage failed", exc_info=True)
 
 
+# Rough tokens per character for Gemini text, used only when Google returns no count.
+CHARS_PER_TOKEN_ESTIMATE = 4
+
+
+def estimate_tokens(text: str | None) -> int:
+    """Estimated token count of ``text`` (ceil(chars / 4)), for when no count is returned."""
+    return -(-len(text or "") // CHARS_PER_TOKEN_ESTIMATE)
+
+
 def billable_characters(text: str | None) -> int:
     """Characters Google bills a text embedding for: UTF-8 code points, whitespace excluded."""
     return sum(1 for ch in text or "" if not ch.isspace())
@@ -328,7 +348,9 @@ def _record_unit_call(
 ) -> str | None:
     step = step or _current_step.get()
     if step is None:
-        return None
+        return _unattributed(
+            _record_unit_call, kind, model, units, provider=provider, latency_seconds=latency_seconds, extra=extra
+        )
     call = LLMCall(
         requested_model=model or "",
         provider=_resolve_provider(provider, model, None),
@@ -401,6 +423,31 @@ def record_cache_storage(model: str | None, tokens: int, hours: float, *, provid
         return None
 
 
+UNATTRIBUTED_STEP = "unattributed_call"
+
+
+def _standalone_db_path() -> str:
+    from ..config import settings
+
+    return settings.chat_history_db
+
+
+def _unattributed(record: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    """Store a call made outside any tracked question instead of dropping it.
+
+    Every Google charge must land somewhere: a call with no current step (new code
+    path, thread started without ``bind_to_current_step``) is written at once as
+    standalone spend, outside the per-question totals but reported by
+    /pricing/status (``outside_totals``) and logged so the call site can be fixed.
+    """
+    logger.warning(
+        "Analytics: LLM/embedding call outside a tracked question; stored as unattributed spend "
+        "(fix the call site with track_node or bind_to_current_step)"
+    )
+    with StandaloneStep(UNATTRIBUTED_STEP):
+        return record(*args, **kwargs)
+
+
 class StandaloneStep:
     """Collect calls made outside any question (admin ingest) and store them on exit.
 
@@ -430,11 +477,7 @@ class StandaloneStep:
                 return
             from .store import write_standalone_calls
 
-            db_path = self._db_path
-            if db_path is None:
-                from ..config import settings
-
-                db_path = settings.chat_history_db
+            db_path = self._db_path or _standalone_db_path()
             self.step.status = "success" if exc[0] is None else "error"
             write_standalone_calls(db_path, self.step.to_row(""))
         except Exception:
@@ -452,6 +495,7 @@ def record_llm_failure(
     try:
         step = _current_step.get()
         if step is None:
+            _unattributed(record_llm_failure, model, error, latency_seconds, provider=provider)
             return
         message = error if isinstance(error, str) else f"{type(error).__name__}: {error}"
         step.add_call(
@@ -479,8 +523,6 @@ def record_llm_response(
 ) -> None:
     """Record usage and the answering model from any provider's response. Never raises."""
     try:
-        if _current_step.get() is None:
-            return
         info = read_response(response)
         record_llm_usage(
             model,

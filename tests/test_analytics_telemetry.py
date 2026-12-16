@@ -352,10 +352,18 @@ def test_turn_status_from_final_state(state, expected):
     assert writer.records[0][0]["status"] == expected
 
 
-def test_llm_usage_outside_a_step_is_ignored():
-    # No step is active, so nothing is recorded and nothing raises.
+def test_llm_usage_outside_a_step_is_stored_as_unattributed(tmp_path, monkeypatch):
+    # No step is active: the calls are not dropped but stored as standalone spend.
+    db = str(tmp_path / "history.db")
+    ensure_analytics_schema(db)
+    monkeypatch.setattr(tracker_mod, "_standalone_db_path", lambda: db)
     record_llm_usage("gemini-2.5-pro", TokenUsage(input_uncached=10))
     record_llm_response("gemini-2.5-pro", _genai_response(prompt=10))
+    with sqlite3.connect(db) as conn:
+        rows = conn.execute(
+            "SELECT step_name, input_tokens_uncached FROM chatbot_llm_call_analytics WHERE turn_id = 'standalone'"
+        ).fetchall()
+    assert rows == [("unattributed_call", 10), ("unattributed_call", 10)]
 
 
 def test_langchain_callback_records_usage_into_current_step():

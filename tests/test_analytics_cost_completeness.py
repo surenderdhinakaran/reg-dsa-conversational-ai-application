@@ -278,9 +278,13 @@ def test_admin_ingest_embedding_is_kept_out_of_question_totals(db):
     assert totals.cost == 0 and totals.calls == 0
 
 
-def test_embedding_model_priced_per_token_is_reported_unpriced_not_guessed(db):
-    result = cost_for_call("gemini-2.5-flash", TokenUsage(), None, VERTEX, None, kind="embedding", units=100)
-    assert not result.priced
+def test_embedding_model_priced_per_token_is_costed_from_estimated_tokens(db):
+    # gemini-embedding-001 is billed per token and the embeddings client returns no
+    # count: 100 characters -> an estimated 25 tokens at $0.15 per 1M, flagged as estimated.
+    result = cost_for_call("gemini-embedding-001", TokenUsage(), None, VERTEX, None, kind="embedding", units=100)
+    assert result.priced and result.estimated
+    assert result.cost_usd == pytest.approx(25 * 0.15 / 1e6)
+    assert result.price_snapshot()["estimated"] is True
 
 
 # --------------------------------------------------------------------------- background profile refresh
@@ -744,3 +748,152 @@ def test_catalog_start_time_stays_inside_the_los_angeles_month():
 def test_last_catalog_read_is_shared_through_the_database(db):
     price_registry.set_state(db, "catalog_last_read_at", "2026-12-15T10:00:00+00:00")
     assert price_registry.get_state(db, "catalog_last_read_at") == "2026-12-15T10:00:00+00:00"
+
+
+# --------------------------------------------------------------------------- no spend left unrecorded
+
+
+def test_cache_created_without_a_token_count_is_costed_on_an_estimate(db):
+    fake, sink = _FakeGenAI(), _Sink()
+    original = fake._create_cache
+
+    def no_usage(*, model, config):
+        return SimpleNamespace(name=original(model=model, config=config).name, usage_metadata=None)
+
+    fake.caches = SimpleNamespace(create=no_usage, delete=fake._delete_cache)
+    chat = _chat(fake)
+    tracker, step = _tracked(sink)
+    token = _current_step.set(step)
+    chat.invoke(_messages())
+    _current_step.reset(token)
+    tracker.end_step(step, result={})
+    tracker.finish({})
+    by_kind = {c["kind"]: c for c in _calls(sink.steps)}
+    expected_tokens = -(-len(_messages()[0].content) // 4)
+    assert by_kind["cache_create"]["input_tokens_cache_write"] == expected_tokens
+    assert by_kind["cache_create"]["cost_usd"] > 0 and by_kind["cache_storage"]["cost_usd"] > 0
+
+
+def test_call_outside_any_question_is_stored_not_dropped(db, monkeypatch):
+    from app.analytics import tracker as tracker_mod
+
+    monkeypatch.setattr(tracker_mod, "_standalone_db_path", lambda: db)
+    chat = _chat(_FakeGenAI())
+    chat.invoke(_messages())  # no tracked step: e.g. a new call site without track_node
+    with sqlite3.connect(db) as conn:
+        kinds = sorted(
+            r[0]
+            for r in conn.execute(
+                "SELECT call_kind FROM chatbot_llm_call_analytics WHERE turn_id = ? AND step_name = 'unattributed_call'",
+                (STANDALONE_TURN_ID,),
+            )
+        )
+        cost = conn.execute(
+            "SELECT SUM(cost_usd) FROM chatbot_llm_call_analytics WHERE turn_id = ?", (STANDALONE_TURN_ID,)
+        ).fetchone()[0]
+    assert kinds == ["cache_create", "cache_storage", "llm"]
+    assert cost > 0
+
+
+def test_regional_endpoint_uses_the_regional_sku_price(db):
+    from app.analytics.pricing import catalog
+
+    skus = [
+        _catalog_sku("Gemini 3.8 Flash GA Text Input - Predictions", 0.75e-6),
+        _catalog_sku("Gemini 3.8 Flash GA Text Input - Predictions - Regional", 0.825e-6),
+        _catalog_sku("Gemini 3.8 Flash GA Text Output - Predictions", 3.75e-6),
+        _catalog_sku("Gemini 3.8 Flash GA Text Output - Predictions - Regional", 4.125e-6),
+    ]
+
+    def input_price():
+        prices, _ = catalog.fetch_catalog_prices(api_key="k", service_names=["Vertex AI"], http_get=_vertex_http(skus))
+        return dict(prices)["gemini-3.8-flash"].input_uncached
+
+    try:
+        assert input_price() == pytest.approx(0.75)  # global endpoint (default, express-mode key)
+        catalog.set_regional_endpoint(True)
+        assert input_price() == pytest.approx(0.825)  # regional endpoint: 1.1x
+    finally:
+        catalog.set_regional_endpoint(False)
+    assert catalog.uses_regional_endpoint("us-central1", None)
+    assert not catalog.uses_regional_endpoint("global", None)
+    assert not catalog.uses_regional_endpoint("us-central1", "express-key")
+    assert not catalog.uses_regional_endpoint("", None)
+
+
+def test_gemini_3_vertex_seed_prices_are_dated_and_include_storage(db):
+    def rate(when):
+        return cost_for_call(
+            "gemini-3.8-flash", TokenUsage(input_uncached=1_000_000), when, VERTEX, None
+        ).cost_usd
+
+    assert rate("2026-12-16T00:00:00Z") == pytest.approx(0.75)  # introductory price
+    assert rate("2027-01-02T00:00:00Z") == pytest.approx(1.50)  # list price from 1 Jan 2027
+    for model in ("gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite"):
+        storage = cost_for_call(model, TokenUsage(), None, VERTEX, None, kind="cache_storage", units=1_000_000)
+        assert storage.priced and storage.cost_usd == pytest.approx(1.0)
+
+
+def test_newly_shipped_backdated_seed_price_recosts_calls_since_it(tmp_path):
+    from app.analytics.pricing import sync
+    from app.analytics.tracker import record_llm_usage
+
+    seed = json.loads(Path(price_registry.__file__).with_name("default_model_prices.json").read_text())
+    old_seed = tmp_path / "old_seed.json"
+    old_seed.write_text(
+        json.dumps({**seed, "models": [m for m in seed["models"] if m.get("effective_from") != "2026-10-20T00:00:00Z"]})
+    )
+    new_seed = tmp_path / "new_seed.json"
+    new_seed.write_text(json.dumps(seed))
+    db_path = str(tmp_path / "analytics.db")
+
+    # Release 1: no December intro price, so a December call costs the $1.50 list price.
+    price_registry.take_backdated_seed_prices()
+    ensure_analytics_schema(db_path, seed_file=str(old_seed))
+    price_registry.take_backdated_seed_prices()  # a fresh database: nothing to re-cost yet
+    price_registry.load_price_book(db_path)
+    sink = _Sink()
+    tracker, step = _tracked(sink)
+    token = _current_step.set(step)
+    record_llm_usage("gemini-3.8-flash", TokenUsage(input_uncached=1_000_000), 1.0, provider=VERTEX)
+    _current_step.reset(token)
+    tracker.end_step(step, result={})
+    tracker.finish({})
+    write_turn(db_path, sink.turn, sink.steps)
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("UPDATE chatbot_llm_call_analytics SET created_at = '2026-12-10T00:00:00+00:00'")
+    assert _turn_cost(db_path) == pytest.approx(1.50)
+
+    # Release 2 ships the dated intro price: the startup sync re-costs the December call.
+    with sqlite3.connect(db_path) as conn:
+        price_registry.apply_seed(conn, new_seed)
+    price_registry.load_price_book(db_path)
+    sync._recost_backdated_seed_prices(db_path)
+    assert _turn_cost(db_path) == pytest.approx(0.75)
+
+
+def _turn_cost(db_path):
+    with sqlite3.connect(db_path) as conn:
+        return conn.execute("SELECT SUM(cost_usd) FROM chatbot_llm_call_analytics").fetchone()[0]
+
+
+def test_pricing_status_flags_stale_prices_and_reports_unattributed_spend(db, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    from app.analytics import tracker as tracker_mod
+    from app.analytics.pricing.catalog import STATE_LAST_READ
+    from app.routers import analytics as router
+
+    monkeypatch.setattr(router, "settings", dataclasses.replace(settings, chat_history_db=db, pricing_catalog_enabled=True))
+    monkeypatch.setattr(tracker_mod, "_standalone_db_path", lambda: db)
+    _chat(_FakeGenAI()).invoke(_messages())  # outside any question
+    client = _client(db, monkeypatch)
+
+    body = client.get("/api/chatbot/analytics/pricing/status").json()
+    assert body["catalog"]["stale"] is True and body["catalog"]["last_successful_read_at"] is None
+    assert body["outside_totals"]["by_step"]["unattributed_call"]["calls"] == 3
+
+    price_registry.set_state(db, STATE_LAST_READ, datetime.now(UTC).isoformat())
+    assert client.get("/api/chatbot/analytics/pricing/status").json()["catalog"]["stale"] is False
+    price_registry.set_state(db, STATE_LAST_READ, (datetime.now(UTC) - timedelta(days=3)).isoformat())
+    assert client.get("/api/chatbot/analytics/pricing/status").json()["catalog"]["stale"] is True

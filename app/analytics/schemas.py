@@ -606,7 +606,10 @@ class PricingStatusResponse(BaseModel):
         default_factory=list, description="Context-cache creation + storage cost per UTC day (latest 14)."
     )
     outside_totals: dict | None = Field(
-        default=None, description="Billed calls that belong to no question (admin example ingest); not in totals."
+        default=None, description=(
+            "Billed calls that belong to no question, not in totals: admin example ingest, and "
+            "'unattributed_call' (an LLM call outside a tracked question; its call site needs fixing)."
+        ),
     )
     held_catalog_prices: list[dict] = Field(
         default_factory=list,

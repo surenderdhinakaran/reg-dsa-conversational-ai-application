@@ -345,6 +345,19 @@ def _fill_seed_columns(conn: sqlite3.Connection, price: PriceInput) -> int:
     return cursor.rowcount
 
 
+# Dated seed prices inserted by this process whose effective_from is already past
+# (e.g. a price change shipped in a new release). Calls made since then were costed
+# at the older rate, so the startup sync re-costs them (see take_backdated_seed_prices).
+_backdated_seed_prices: list[dict[str, str]] = []
+
+
+def take_backdated_seed_prices() -> list[dict[str, str]]:
+    """Return and clear the backdated seed prices added by apply_seed in this process."""
+    taken = list(_backdated_seed_prices)
+    _backdated_seed_prices.clear()
+    return taken
+
+
 def apply_seed(conn: sqlite3.Connection, seed_file: str | Path | None) -> int:
     """Insert seed prices and aliases that are not stored yet. Returns rows added."""
     if not seed_file:
@@ -364,6 +377,11 @@ def apply_seed(conn: sqlite3.Connection, seed_file: str | Path | None) -> int:
             continue
         if _insert(conn, price, source=SOURCE_SEED, created_by="seed", ignore=True):
             added += 1
+            effective = to_utc_iso(price.effective_from)
+            if entry.get("effective_from") and effective and effective <= utc_now_iso():
+                _backdated_seed_prices.append(
+                    {"model": normalize_model_name(price.model), "provider": price.provider or infer_provider(price.model), "effective_from": effective}
+                )
         else:
             added += _fill_seed_columns(conn, price)
     for alias, model in (data.get("aliases") or {}).items():

@@ -88,6 +88,21 @@ _EMBEDDING_SKIP_RE = re.compile(r"\b(batch|tuning|tuned|multimodal|image|video|g
 TEXT_EMBEDDING_MODELS = ("text-embedding-005", "text-embedding-004", "text-multilingual-embedding-002")
 _EMBEDDING_KEY = "text-embeddings"
 STATE_LAST_READ = "catalog_last_read_at"
+# True when the chat models are called on a regional Vertex endpoint (VERTEX_LOCATION
+# set to a region, no express-mode API key): Gemini 3+ costs 1.1x there, so the
+# "Regional" SKU is the price that applies. False = global endpoint price.
+_prefer_regional = False
+
+
+def set_regional_endpoint(regional: bool) -> None:
+    global _prefer_regional
+    _prefer_regional = bool(regional)
+
+
+def uses_regional_endpoint(location: str | None, api_key: str | None) -> bool:
+    """Whether calls go to a regional endpoint (priced by the "Regional" SKUs)."""
+    loc = (location or "").strip().lower()
+    return bool(loc) and loc != "global" and not (api_key or "").strip()
 _LA = "America/Los_Angeles"
 
 HttpGet = Callable[[str, Mapping[str, str]], Mapping[str, Any]]
@@ -202,15 +217,16 @@ class SkuPrice:
         Vertex AI still lists pre-GA SKUs next to the current ones, e.g.
         "Gemini 2.5 Flash Text Input - Predictions" ($0.15, preview) and
         "Gemini 2.5 Flash GA Text Input - Predictions" ($0.30, billed today):
-        the GA SKU wins. Global-endpoint SKUs win over "Regional" ones. For output,
+        the GA SKU wins. Global-endpoint SKUs win over "Regional" ones, unless the app
+        calls a regional endpoint (``set_regional_endpoint``). For output,
         the thinking rate wins, since 2.5 models think by default (on GA SKUs the two
         rates are the same).
         """
         score = 4 if _GA_RE.search(self.description) else 0
-        # The global endpoint price (what express-mode API keys use) over the regional
-        # endpoints' surcharge (1.1x for Gemini 3+).
+        # The global endpoint price (what express-mode API keys use), or the regional
+        # endpoints' price (1.1x for Gemini 3+) when the app calls a regional endpoint.
         if _REGIONAL_RE.search(self.description):
-            score -= 2
+            score += 2 if _prefer_regional else -2
         if self.kind == "output" and _THINKING_RE.search(self.description):
             score += 1
         return score
@@ -680,6 +696,13 @@ def start_default_refresher() -> PriceRefresher | None:
             if not settings.pricing_catalog_enabled:
                 logger.info("Pricing: automatic price updates off (PRICING_CATALOG_ENABLED=0); using stored prices")
                 return None
+            regional = uses_regional_endpoint(settings.vertex_location, settings.google_api_key)
+            set_regional_endpoint(regional)
+            logger.info(
+                "Pricing: using %s endpoint prices (VERTEX_LOCATION=%s)",
+                "regional" if regional else "global",
+                settings.vertex_location or "-",
+            )
 
             read_started: dict[str, str] = {}
 
