@@ -331,6 +331,14 @@ the price book within `PRICING_RELOAD_SECONDS`.
   (`catalog.last_successful_read_at`). Costs keep working on the last known prices;
   fix the key or network.
 
+## Calls stored at $0 by an older version
+
+On every start, calls stored as priced but at $0 although they have tokens (left by
+an older version whose price lookup failed) are re-costed with the price in effect
+on their call date, and their step and question totals are updated (logged as
+"re-costed N calls stored at $0 although they had tokens"). A call with no tokens
+stays at $0: there is nothing to price.
+
 ## When a model has no price
 
 Chat is never affected. The call is stored with its tokens and `priced = 0`

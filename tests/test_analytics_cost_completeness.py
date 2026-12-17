@@ -897,3 +897,37 @@ def test_pricing_status_flags_stale_prices_and_reports_unattributed_spend(db, mo
     assert client.get("/api/chatbot/analytics/pricing/status").json()["catalog"]["stale"] is False
     price_registry.set_state(db, STATE_LAST_READ, (datetime.now(UTC) - timedelta(days=3)).isoformat())
     assert client.get("/api/chatbot/analytics/pricing/status").json()["catalog"]["stale"] is True
+
+
+def test_calls_stored_at_zero_cost_with_tokens_are_recosted_on_startup(db):
+    # What an older version left behind: tokens stored, marked priced, but $0
+    # everywhere (call, step JSON, turn). Startup re-costs them.
+    from app.analytics.pricing import sync
+    from app.analytics.tracker import record_llm_usage
+
+    sink = _Sink()
+    tracker, step = _tracked(sink)
+    token = _current_step.set(step)
+    record_llm_usage(FLASH, TokenUsage(input_uncached=1_000_000, output_answer=100_000), 1.0, provider=VERTEX)
+    _current_step.reset(token)
+    tracker.end_step(step, result={})
+    tracker.finish({})
+    write_turn(db, sink.turn, sink.steps)
+    expected = 1.0 * FLASH_INPUT + 0.1 * FLASH_OUTPUT
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE chatbot_llm_call_analytics SET cost_usd = 0, input_cost_usd = 0, output_cost_usd = 0")
+        conn.execute("UPDATE chatbot_step_analytics SET cost_usd = 0")
+        conn.execute("UPDATE chatbot_turn_analytics SET total_cost_usd = 0")
+
+    sync._recost_zero_cost_calls(db)
+
+    with sqlite3.connect(db) as conn:
+        call = conn.execute("SELECT cost_usd, priced FROM chatbot_llm_call_analytics").fetchone()
+        step_cost = conn.execute("SELECT cost_usd FROM chatbot_step_analytics").fetchone()[0]
+        turn_cost = conn.execute("SELECT total_cost_usd FROM chatbot_turn_analytics").fetchone()[0]
+    assert call == (pytest.approx(expected), 1)
+    assert step_cost == pytest.approx(expected) and turn_cost == pytest.approx(expected)
+    # Running it again changes nothing.
+    from app.analytics.pricing.repricing import reprice_zero_cost_calls
+
+    assert reprice_zero_cost_calls(db) == 0

@@ -163,8 +163,12 @@ def reprice_calls(
     start: str | None = None,
     end: str | None = None,
     force: bool = False,
+    zero_cost: bool = False,
 ) -> dict[str, int]:
     """Price unpriced calls (or, with ``force``, recompute all matching calls).
+
+    ``zero_cost`` selects only calls stored as priced at $0 although they have
+    tokens (left by an older version whose price lookup failed) and re-costs them.
 
     ``model`` matches the billed (answering) model; ``start``/``end`` are
     inclusive ISO timestamps on the call's ``created_at``.
@@ -173,7 +177,10 @@ def reprice_calls(
     result = {"calls": 0, "steps": 0, "turns": 0}
     if not has_prices():
         return result
-    where, params = _call_filter(model=model, start=start, end=end, force=force)
+    where, params = _call_filter(model=model, start=start, end=end, force=force or zero_cost)
+    if zero_cost:
+        where += f" AND priced = 1 AND COALESCE(cost_usd, 0) = 0 AND {_HAS_TOKENS}"
+        force = True
     try:
         conn = connect(db_path, rows=True)
     except sqlite3.Error:
@@ -194,6 +201,17 @@ def reprice_calls(
     if result["calls"]:
         logger.info("Repricing: priced %(calls)d calls in %(steps)d steps / %(turns)d turns", result)
     return result
+
+
+_HAS_TOKENS = (
+    "(COALESCE(input_tokens_uncached, 0) + COALESCE(input_tokens_cached, 0) + COALESCE(input_tokens_cache_write, 0)"
+    " + COALESCE(output_tokens_thinking, 0) + COALESCE(output_tokens_answer, 0) + COALESCE(billed_units, 0)) > 0"
+)
+
+
+def reprice_zero_cost_calls(db_path: str) -> int:
+    """Re-cost calls stored as priced at $0 that have tokens. Returns calls updated."""
+    return reprice_calls(db_path, zero_cost=True)["calls"]
 
 
 def _call_filter(*, model: str | None, start: str | None, end: str | None, force: bool) -> tuple[str, dict[str, Any]]:

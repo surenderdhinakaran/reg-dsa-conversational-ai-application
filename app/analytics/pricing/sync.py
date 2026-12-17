@@ -101,6 +101,7 @@ def start_default_sync() -> RegistrySync | None:
             )
             _sync.sync_once(force=True)
             _recost_backdated_seed_prices(settings.chat_history_db)
+            _recost_zero_cost_calls(settings.chat_history_db)
             _sync.start()
         except Exception:
             logger.exception("Pricing: registry sync could not start")
@@ -130,6 +131,18 @@ def _recost_backdated_seed_prices(db_path: str) -> None:
                 )
     except Exception:
         logger.exception("Pricing: re-costing calls for new seed prices failed")
+
+
+def _recost_zero_cost_calls(db_path: str) -> None:
+    """Price calls an older version stored as $0 despite having tokens. Never raises."""
+    try:
+        from .repricing import reprice_zero_cost_calls
+
+        recosted = reprice_zero_cost_calls(db_path)
+        if recosted:
+            logger.warning("Pricing: re-costed %d calls stored at $0 although they had tokens", recosted)
+    except Exception:
+        logger.exception("Pricing: re-costing $0 calls failed")
 
 
 def default_sync() -> RegistrySync | None:
