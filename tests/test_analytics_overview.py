@@ -29,14 +29,11 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.analytics.queries import (
-    AnalyticsFilters,
-    AnalyticsRepository,
-    clean_filter_value,
-    variance_pct,
-    variance_pts,
-)
-from app.analytics.store import ensure_analytics_schema, write_turn
+from app.analytics.queries import AnalyticsQueries
+from app.analytics.queries.base import AnalyticsFilters, clean_filter_value, variance_pct, variance_pts
+from app.analytics.queries.overview import OverviewRepository
+from app.analytics.schema import ensure_analytics_schema
+from app.analytics.store import write_turn
 
 OFFSET = 240
 START = date(2026, 10, 8)
@@ -121,7 +118,7 @@ def db_path(tmp_path) -> str:
 @pytest.fixture
 def repo(db_path):
     conn = sqlite3.connect(db_path)
-    yield AnalyticsRepository(conn, OFFSET)
+    yield OverviewRepository(conn, OFFSET)
     conn.close()
 
 
@@ -390,13 +387,13 @@ def _make_app(db_path, *, authenticated: bool) -> FastAPI:
     def repository():
         conn = sqlite3.connect(db_path)
         try:
-            yield AnalyticsRepository(conn, OFFSET)
+            yield AnalyticsQueries.on(conn, OFFSET)
         finally:
             conn.close()
 
     app = FastAPI()
     app.include_router(analytics_router.router, prefix="/api/chatbot")
-    app.dependency_overrides[analytics_router.get_repository] = repository
+    app.dependency_overrides[analytics_router.get_queries] = repository
     if authenticated:
         app.dependency_overrides[auth.get_current_user] = lambda: {"email": "user@example.com"}
     return app

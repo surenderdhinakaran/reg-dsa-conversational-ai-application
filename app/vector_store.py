@@ -4,10 +4,12 @@ from typing import Any, Dict
 import logging
 from uuid import uuid4
 import json
+import time
 from urllib import error, parse, request
 
+from .analytics.tracker import StandaloneStep, record_embedding
 from .config import Settings
-from .llm import get_embeddings
+from .llm import embedding_billing_provider, get_embeddings
 from .utils import build_http_url
 
 
@@ -23,6 +25,19 @@ def _cached_embeddings(settings: Settings):
     if _EMBEDDINGS_CLIENT is None:
         _EMBEDDINGS_CLIENT = get_embeddings(settings)
     return _EMBEDDINGS_CLIENT
+
+
+def _embed(settings: Settings, embeddings: Any, text: str) -> list[float]:
+    """Embed one text and record its (per-character) cost on the current analytics step."""
+    started = time.perf_counter()
+    vector = embeddings.embed_query(text)
+    record_embedding(
+        settings.embedding_model,
+        text,
+        time.perf_counter() - started,
+        provider=embedding_billing_provider(settings),
+    )
+    return vector
 
 
 def _preview(value: str, limit: int = 240) -> str:
@@ -93,7 +108,9 @@ def ingest_example_record(
         raise ValueError("Both question and sql are required.")
 
     embeddings = get_embeddings(settings)
-    vector = [float(x) for x in embeddings.embed_query(question_clean)]
+    # Admin ingest belongs to no question: billed, but kept out of the dashboard totals.
+    with StandaloneStep("admin_ingest_example", settings.chat_history_db):
+        vector = [float(x) for x in _embed(settings, embeddings, question_clean)]
     _ensure_collection(settings, len(vector))
 
     doc_id = record_id or str(uuid4())
@@ -120,7 +137,7 @@ def retrieve_examples_from_qdrant(settings: Settings, question: str, k: int) -> 
         return ""
     top_k = max(1, int(k))
     embeddings = _cached_embeddings(settings)
-    query_vec = embeddings.embed_query(question)
+    query_vec = _embed(settings, embeddings, question)
     payload = {
         "vector": [float(x) for x in query_vec],
         "limit": top_k,

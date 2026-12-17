@@ -38,6 +38,13 @@ EXPECTED = {
     ("GET", "/analytics/conversations/{turn_id}"),
     ("GET", "/analytics/export/{report_type}"),
     ("GET", "/analytics/pricing/status"),
+    ("GET", "/analytics/cost/model-routing"),
+    ("GET", "/analytics/pricing/models"),
+    ("GET", "/analytics/pricing/models/{model}/history"),
+    ("POST", "/analytics/pricing/models"),
+    ("PUT", "/analytics/pricing/aliases/{alias}"),
+    ("DELETE", "/analytics/pricing/aliases/{alias}"),
+    ("POST", "/analytics/pricing/reprice"),
     ("POST", "/feedback"),
 }
 

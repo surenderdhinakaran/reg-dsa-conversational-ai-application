@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import os
+from pathlib import Path
 
 try:
     from dotenv import load_dotenv
@@ -60,6 +61,13 @@ class Settings:
     # Caches below the backend's minimum are rejected outright; skip the round-trip
     # for prompts we can already tell are too small. Roughly 4 chars per token.
     gemini_cache_min_chars: int = int(_get_env("GEMINI_CACHE_MIN_CHARS", "16384"))
+    # Billing labels sent with every Gemini request (app, env, step, model tier,
+    # department, country; never user or turn ids). They appear on the Cloud
+    # Billing export so the dashboard can be reconciled with the invoice. If the
+    # backend rejects labels, the worker stops sending them and logs a warning.
+    gemini_request_labels_enabled: bool = _get_bool("GEMINI_REQUEST_LABELS_ENABLED", True)
+    analytics_label_app: str = _get_env("ANALYTICS_LABEL_APP", "text2sql-chatbot")
+    analytics_label_env: str = _get_env("ANALYTICS_LABEL_ENV", "prod")
 
     # Let the LLM choose which charts to offer. Falls back to the deterministic
     # presets whenever it is off, errors, or returns nothing renderable.
@@ -172,15 +180,54 @@ class Settings:
     # Delete analytics turns older than this many days. 0 keeps everything.
     analytics_retention_days: int = int(_get_env("ANALYTICS_RETENTION_DAYS", "0"))
 
-    # Live Gemini list prices from Google's Cloud Billing Catalog API (kept in memory only).
-    pricing_catalog_enabled: bool = _get_bool("PRICING_CATALOG_ENABLED", True)
-    # API key with the Cloud Billing API enabled. Empty = Application Default Credentials.
-    pricing_catalog_api_key: str = _get_env("PRICING_CATALOG_API_KEY", "")
-    # Billing services to read, in priority order (catalog display names).
-    pricing_catalog_services: list[str] = field(
-        default_factory=lambda: _get_env_list("PRICING_CATALOG_SERVICES") or ["Gemini API", "Vertex AI"]
+    # Model price registry (llm_model_prices table): manual prices + seed/catalog fallbacks.
+    # Every worker reloads it this often, so prices added through the API apply without a restart.
+    pricing_registry_enabled: bool = _get_bool("PRICING_REGISTRY_ENABLED", True)
+    pricing_reload_seconds: float = float(_get_env("PRICING_RELOAD_SECONDS") or "60")
+    # JSON file of default prices inserted (once) as source='seed'.
+    # Empty = the bundled app/analytics/pricing/default_model_prices.json; "none" = no seeding.
+    pricing_seed_file: str = (
+        ""
+        if _get_env("PRICING_SEED_FILE").lower() in {"none", "off", "0", "false"}
+        else _get_env("PRICING_SEED_FILE")
+        or str(Path(__file__).resolve().parent / "analytics" / "pricing" / "default_model_prices.json")
     )
-    pricing_refresh_hours: float = float(_get_env("PRICING_REFRESH_HOURS", "24"))
+    # Emails (comma separated, case-insensitive) allowed to add prices/aliases and trigger
+    # repricing through /analytics/pricing/*. Empty = those write endpoints are disabled.
+    analytics_admin_emails: list[str] = field(
+        default_factory=lambda: [e.lower() for e in _get_env_list("ANALYTICS_ADMIN_EMAILS")]
+    )
+
+    # Automatic price updates: Google's official list prices from the Cloud Billing Catalog
+    # API, read in the background and stored as a new dated 'catalog' price only when a price
+    # changes. Without credentials it logs once and the seed/manual prices stay in use.
+    pricing_catalog_enabled: bool = _get_bool("PRICING_CATALOG_ENABLED", True)
+    # API key allowed to call the Cloud Billing API (cloudbilling.googleapis.com).
+    # Empty = Application Default Credentials (e.g. the VM's service account).
+    pricing_catalog_api_key: str = _get_env("PRICING_CATALOG_API_KEY", "")
+    # A file holding just the key, re-read every few minutes so a key added after
+    # deployment works without a restart. Default: next to CHAT_HISTORY_DB (data volume).
+    pricing_catalog_api_key_file: str = _get_env("PRICING_CATALOG_API_KEY_FILE", "") or str(
+        Path(_get_env("CHAT_HISTORY_DB", "data/chat_history.db")).resolve().parent / "pricing_catalog_api_key"
+    )
+    # How often to look for a new/changed key (local read only; no network without a key).
+    pricing_catalog_key_check_seconds: float = float(_get_env("PRICING_CATALOG_KEY_CHECK_SECONDS") or "300")
+    # Billing services to read (display name or service id). "Vertex AI" prices are stored
+    # as provider google_vertex, "Gemini API" prices as provider google.
+    pricing_catalog_services: list[str] = field(
+        default_factory=lambda: _get_env_list("PRICING_CATALOG_SERVICES") or ["Vertex AI"]
+    )
+    # How often to read the catalog (a few small free requests). Each read asks for the price
+    # timeline since the last one, so a change is dated from when Google made it and the calls
+    # made since then are re-costed; reading every 6 h keeps the live dashboard close behind.
+    pricing_refresh_hours: float = float(_get_env("PRICING_REFRESH_HOURS") or "6")
+    # Safety check: a catalog price more than this many times higher or lower than the stored
+    # price is treated as a misread SKU and not stored (logged as an error). 0 = no check.
+    pricing_catalog_max_change: float = float(_get_env("PRICING_CATALOG_MAX_CHANGE") or "5")
+    # Optional: a catalog price that moves more than this fraction (0.25 = 25%) is held for a person
+    # to confirm (listed on /pricing/status as held_catalog_prices). Default 0: every real price
+    # change applies automatically; only misreads (cached > input > output, MAX_CHANGE) are held.
+    pricing_catalog_hold_change: float = float(_get_env("PRICING_CATALOG_HOLD_CHANGE") or "0")
 
     # Azure AD (Entra ID) sign-in verification for /auth/login. When tenant and
     # client id are set, a posted id_token is verified against Microsoft's keys.

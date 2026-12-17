@@ -14,15 +14,11 @@ from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatGeneration, LLMResult
 from langgraph.graph import END, StateGraph
 
-from app.analytics import pricing
 from app.analytics import tracker as tracker_mod
-from app.analytics.pricing import TokenUsage, calculate_cost, resolve_price
-from app.analytics.store import (
-    STEP_COLUMNS,
-    TURN_COLUMNS,
-    AnalyticsWriter,
-    ensure_analytics_schema,
-)
+from app.analytics.pricing import book as pricing
+from app.analytics.pricing.book import TokenUsage, calculate_cost, resolve_price
+from app.analytics.providers import usage_from_genai, usage_from_langchain
+from app.analytics.schema import STEP_COLUMNS, TURN_COLUMNS, ensure_analytics_schema
 from app.analytics.tracker import (
     CONFIG_KEY,
     TurnTelemetryTracker,
@@ -30,9 +26,8 @@ from app.analytics.tracker import (
     record_llm_response,
     record_llm_usage,
     track_node,
-    usage_from_genai,
-    usage_from_langchain,
 )
+from app.analytics.writer import AnalyticsWriter
 
 
 def _genai_response(prompt: int, cached: int = 0, thoughts: int = 0, answer: int = 0) -> Any:
@@ -357,10 +352,18 @@ def test_turn_status_from_final_state(state, expected):
     assert writer.records[0][0]["status"] == expected
 
 
-def test_llm_usage_outside_a_step_is_ignored():
-    # No step is active, so nothing is recorded and nothing raises.
+def test_llm_usage_outside_a_step_is_stored_as_unattributed(tmp_path, monkeypatch):
+    # No step is active: the calls are not dropped but stored as standalone spend.
+    db = str(tmp_path / "history.db")
+    ensure_analytics_schema(db)
+    monkeypatch.setattr(tracker_mod, "_standalone_db_path", lambda: db)
     record_llm_usage("gemini-2.5-pro", TokenUsage(input_uncached=10))
     record_llm_response("gemini-2.5-pro", _genai_response(prompt=10))
+    with sqlite3.connect(db) as conn:
+        rows = conn.execute(
+            "SELECT step_name, input_tokens_uncached FROM chatbot_llm_call_analytics WHERE turn_id = 'standalone'"
+        ).fetchall()
+    assert rows == [("unattributed_call", 10), ("unattributed_call", 10)]
 
 
 def test_langchain_callback_records_usage_into_current_step():
@@ -400,7 +403,7 @@ def test_pricing_failure_does_not_break_the_node(monkeypatch):
     def broken(*_args, **_kwargs):
         raise ValueError("pricing bug")
 
-    monkeypatch.setattr(tracker_mod, "calculate_cost", broken)
+    monkeypatch.setattr(pricing, "calculate_cost", broken)
     writer = _ListWriter()
     _, result = _run(_build_graph(), writer)
     assert result["answer"] == "MSG leads"

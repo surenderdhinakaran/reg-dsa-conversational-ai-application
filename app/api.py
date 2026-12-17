@@ -23,12 +23,16 @@ if not logging.getLogger().handlers:
 
 logger = logging.getLogger(__name__)
 
-from .analytics import price_catalog
-from .analytics.store import close_default_writer, ensure_analytics_schema, get_default_writer, set_turn_rating
+from .analytics.pricing import catalog as price_catalog
+from .analytics.pricing import sync as price_sync
+from .analytics.schema import ensure_analytics_schema
+from .analytics.store import set_turn_rating, settle_cache_storage
+from .analytics.writer import close_default_writer, get_default_writer
 from .azure_ad import AzureTokenError, verify_id_token
 from .auth import create_access_token, get_current_user, get_current_user_for_refresh, lookup_user
 from . import chat_jobs
 from .config import settings
+from .llm import delete_context_caches
 from .filter_value_resolver import FILTER_COLUMNS, FilterValueResolver
 from .pipeline import run_text2sql, run_text2sql_stream
 from .routers.analytics import router as analytics_router
@@ -114,6 +118,10 @@ async def _lifespan(_app: FastAPI):
     # Start the journal-backed writer now so journals left by crashed or
     # recycled workers are replayed within a minute, then load live prices.
     get_default_writer()
+    # Load model prices from the registry table now (seed + catalog + manual), so
+    # the first chat is priced, then keep every worker in sync with it. The catalog
+    # refresher reads Google's official prices in the background (never on a chat).
+    price_sync.start_default_sync()
     price_catalog.start_default_refresher()
     if settings.auth_require_azure_token and not (settings.azure_ad_tenant_id and settings.azure_ad_client_id):
         logger.error("AUTH_REQUIRE_AZURE_TOKEN is set but AZURE_AD_TENANT_ID / AZURE_AD_CLIENT_ID are not; logins will fail")
@@ -124,8 +132,17 @@ async def _lifespan(_app: FastAPI):
         )
     yield
     price_catalog.stop_default_refresher()
+    price_sync.stop_default_sync()
+    # Delete this worker's context caches so their storage stops being billed.
+    settlements = delete_context_caches()
     # Graceful shutdown (deploy or gunicorn worker recycle): write what is queued.
     close_default_writer(timeout=5.0)
+    # Storage was recorded for the full TTL; shorten it to the time the caches lived.
+    for call_id, hours in settlements:
+        try:
+            settle_cache_storage(settings.chat_history_db, call_id, hours)
+        except Exception:
+            logger.exception("Settling context cache storage failed: call_id=%s", call_id)
 
 
 app = FastAPI(
