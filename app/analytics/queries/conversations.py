@@ -176,6 +176,8 @@ class ConversationRepository(Repository):
                 calls = len((json.loads(s["step_detail_json"] or "{}") or {}).get("llm_calls") or [])
             except (TypeError, ValueError):
                 calls = 0
+            step_calls = call_rows.get(s["step_id"], [])
+            calls = max(calls, sum(1 for c in step_calls if (c["call_kind"] or "llm") == "llm"))
             trace.append(
                 schemas.PipelineTraceStep(
                     step_order=s["step_order"],
@@ -191,7 +193,7 @@ class ConversationRepository(Repository):
                     status=s["step_status"],
                     error_message=s["error_message"] or None,
                     llm_calls=calls,
-                    calls=[_call_trace(c) for c in call_rows.get(s["step_id"], [])],
+                    calls=[_call_trace(c) for c in step_calls],
                 )
             )
         return schemas.ConversationDetail(

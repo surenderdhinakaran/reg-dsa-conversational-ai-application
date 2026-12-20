@@ -272,6 +272,18 @@ def test_filter_options(repo):
     assert options.utc_offset_minutes == OFFSET
 
 
+def test_filter_models_include_step_models_without_call_rows(db_path):
+    """Steps written without per-call rows (older versions) still fill the Model dropdown."""
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("DELETE FROM chatbot_llm_call_analytics")
+    conn = sqlite3.connect(db_path)
+    try:
+        options = OverviewRepository(conn, OFFSET).filter_options()
+    finally:
+        conn.close()
+    assert options.models == ["All", "gemini-2.5-flash", "gemini-2.5-pro"]
+
+
 # --------------------------------------------------------------------------- trends
 
 

@@ -362,3 +362,21 @@ def test_refresh_keeps_only_access_claims(monkeypatch):
     body = TestClient(api.app).post("/api/chatbot/auth/refresh").json()
     assert "roles" not in body
     assert captured["claims"] == {"access": {"pam": "x"}}
+
+
+def test_detail_counts_stored_calls_when_step_json_has_none(db_path):
+    """A step whose detail JSON lost its call list still reports the calls stored for it."""
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("UPDATE chatbot_step_analytics SET step_detail_json = NULL WHERE turn_id = 'c1'")
+        step_id = conn.execute(
+            "SELECT step_id FROM chatbot_step_analytics WHERE turn_id = 'c1' AND model_name IS NOT NULL ORDER BY step_order"
+        ).fetchone()[0]
+        n = conn.execute("SELECT COUNT(*) FROM chatbot_llm_call_analytics WHERE step_id = ?", (step_id,)).fetchone()[0]
+    conn = sqlite3.connect(db_path)
+    try:
+        detail = ConversationRepository(conn, OFFSET).conversation_detail("c1")
+    finally:
+        conn.close()
+    step = next(s for s in detail.steps if s.model_name)
+    assert step.llm_calls == n
+    assert detail.total_cost_usd > 0 and detail.tokens.total == 1000

@@ -141,7 +141,12 @@ class OverviewRepository(Repository):
             )
         ]
         seen_models = {
-            r[0] for r in self._conn.execute("SELECT DISTINCT billed_model FROM chatbot_llm_call_analytics") if r[0]
+            r[0]
+            for r in self._conn.execute(
+                "SELECT DISTINCT billed_model FROM chatbot_llm_call_analytics "
+                "UNION SELECT DISTINCT model_name FROM chatbot_step_analytics"
+            )
+            if r[0]
         }
         providers = sorted(
             r[0] for r in self._conn.execute("SELECT DISTINCT provider FROM chatbot_llm_call_analytics") if r[0]
