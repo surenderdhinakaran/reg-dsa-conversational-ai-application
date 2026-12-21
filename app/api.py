@@ -23,6 +23,7 @@ if not logging.getLogger().handlers:
 
 logger = logging.getLogger(__name__)
 
+from .analytics import employee_directory
 from .analytics.pricing import catalog as price_catalog
 from .analytics.pricing import sync as price_sync
 from .analytics.schema import ensure_analytics_schema
@@ -121,6 +122,10 @@ async def _lifespan(_app: FastAPI):
     # Load model prices from the registry table now (seed + catalog + manual), so
     # the first chat is priced, then keep every worker in sync with it. The catalog
     # refresher reads Google's official prices in the background (never on a chat).
+    try:
+        employee_directory.start_default(settings)
+    except Exception:
+        logger.exception("Employee directory unavailable; department/country not recorded")
     price_sync.start_default_sync()
     price_catalog.start_default_refresher()
     if settings.auth_require_azure_token and not (settings.azure_ad_tenant_id and settings.azure_ad_client_id):

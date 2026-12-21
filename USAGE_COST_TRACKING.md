@@ -406,3 +406,18 @@ a LangChain model). The response parser picks up usage and the answering model.
 **Exact invoice amounts:** costs here are list prices × tokens. Discounts,
 credits and free tiers appear only in the Google Cloud Billing export (BigQuery).
 Compare the two monthly if you need invoice-level figures.
+
+## Employee name, department and work country
+
+Read from Snowflake `EMPLOYEE_DIRECTORY_TABLE` (default `T_EMPACCESS_DASHBOARD_ACCESS`,
+columns `EMAILID, EMPLOYEENAME, DEPARTMENT, WORKCOUNTRY`) by the asking employee's
+email, cached an hour per email, with a 10 s query limit. If several rows exist for an
+email, the most common value is used. A failed lookup never affects chat; the fields
+stay empty. At startup one worker backfills questions stored with empty fields, so
+rows stored before access was granted are filled after the next restart.
+
+The chatbot role needs read access:
+
+```sql
+GRANT SELECT ON TABLE REDINGTON.HEXA_DEV.T_EMPACCESS_DASHBOARD_ACCESS TO ROLE REG_CHATBOT_APP_ROLE;
+```

@@ -170,6 +170,10 @@ class Settings:
     jwt_algorithm: str = _get_env("JWT_ALGORITHM", "HS256")
     jwt_expiry_minutes: int = int(_get_env("JWT_EXPIRY_MINUTES", "60"))
     user_access_table: str = _get_env("USER_ACCESS_TABLE", "T_EMPACCESS_DASHBOARD")
+    # Snowflake table/view with one or more rows per employee: EMAILID, EMPLOYEENAME,
+    # DEPARTMENT, WORKCOUNTRY. Analytics reads name, department and work country from
+    # it by the asking employee's email. Empty disables the lookup.
+    employee_directory_table: str = _get_env("EMPLOYEE_DIRECTORY_TABLE", "T_EMPACCESS_DASHBOARD_ACCESS")
 
     # Usage analytics report days and time-of-day slots in this fixed UTC offset.
     # Default 240 = UTC+4 (Gulf Standard Time, no daylight saving).
