@@ -413,8 +413,7 @@ Read from Snowflake `EMPLOYEE_DIRECTORY_TABLE` (default `T_EMPACCESS_DASHBOARD_A
 columns `EMAILID, EMPLOYEENAME, DEPARTMENT, WORKCOUNTRY`) by the asking employee's
 email, cached an hour per email, with a 10 s query limit. If several rows exist for an
 email, the most common value is used. A failed lookup never affects chat; the fields
-stay empty. At startup one worker backfills questions stored with empty fields, so
-rows stored before access was granted are filled after the next restart.
+stay empty. Only new questions are filled; questions already stored are not changed.
 
 The chatbot role needs read access:
 
