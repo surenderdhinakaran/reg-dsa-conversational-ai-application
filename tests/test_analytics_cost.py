@@ -41,10 +41,12 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.analytics.cost_queries import CostRepository, model_family
-from app.analytics.pricing import TokenUsage, calculate_cost
-from app.analytics.queries import AnalyticsFilters
-from app.analytics.store import ensure_analytics_schema, write_turn
+from app.analytics.pricing.book import TokenUsage, calculate_cost
+from app.analytics.queries import AnalyticsQueries
+from app.analytics.queries.base import AnalyticsFilters
+from app.analytics.queries.cost import CostRepository, model_family
+from app.analytics.schema import ensure_analytics_schema
+from app.analytics.store import write_turn
 from app.analytics.tracker import (
     CONFIG_KEY,
     TurnTelemetryTracker,
@@ -354,13 +356,17 @@ def test_model_mix_insight(repo):
     assert repo.model_mix(_filters()).insight == (
         "gemini-2.5-pro accounts for 96% of LLM cost from 22% of calls. "
         "gemini-2.5-flash handles 67% of calls for 4% of cost. "
-        "No list price for gemini-3-flash-preview, so its cost shows as $0."
+        "No price yet for gemini-3-flash-preview, so its cost shows as $0 until a price is added "
+        "(calls are repriced automatically)."
     )
     assert repo.model_mix(_filters(start_date=date(2025, 1, 1), end_date=date(2025, 1, 2))).insight == (
         "No LLM calls in this period."
     )
     assert repo.model_mix(_filters(model=UNPRICED)).insight == (
-        "1 LLM calls with no recorded cost. No list price for gemini-3-flash-preview, so its cost shows as $0."
+        (
+        "1 LLM calls with no recorded cost. No price yet for gemini-3-flash-preview, so its cost shows as $0 "
+        "until a price is added (calls are repriced automatically)."
+    )
     )
 
 
@@ -527,13 +533,13 @@ def _make_app(db_path, user="user@example.com"):
     def repository():
         conn = sqlite3.connect(db_path)
         try:
-            yield CostRepository(conn, OFFSET)
+            yield AnalyticsQueries.on(conn, OFFSET)
         finally:
             conn.close()
 
     app = FastAPI()
     app.include_router(analytics_router.router, prefix="/api/chatbot")
-    app.dependency_overrides[analytics_router.get_repository] = repository
+    app.dependency_overrides[analytics_router.get_queries] = repository
     app.dependency_overrides[auth.get_current_user] = lambda: {"email": user}
     return app
 

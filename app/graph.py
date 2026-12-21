@@ -13,7 +13,8 @@ from typing import Any, Dict, List, TypedDict
 
 from langchain_core.prompts import ChatPromptTemplate
 from langgraph.graph import END, StateGraph
-from .analytics.tracker import track_node
+from .analytics.pricing.book import KIND_PROFILE_REFRESH
+from .analytics.tracker import bind_to_current_step, track_node
 from .config import Settings
 from .history import SQLHistoryStore
 from .forecasting import ForecastEngine
@@ -4597,7 +4598,10 @@ Rules:
                     count = user_profile_store.query_count(email)
                     every = max(1, settings.user_profile_refresh_every)
                     if count == 1 or count % every == 0:
-                        _profile_executor.submit(_refresh_user_profile, email)
+                        # Bound to this step so the summary's LLM cost counts on this question.
+                        _profile_executor.submit(
+                            bind_to_current_step(_refresh_user_profile, kind=KIND_PROFILE_REFRESH), email
+                        )
                 except Exception:
                     logger.exception("User profile refresh scheduling failed")
         return _with_timing(state, "history_store", started_at, {})

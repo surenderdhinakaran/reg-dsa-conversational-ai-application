@@ -26,9 +26,11 @@ from fastapi.testclient import TestClient
 # _restore_reloaded_modules is an autouse fixture; importing it activates it here too.
 from test_api_routes import _load_api, _restore_reloaded_modules  # noqa: F401
 
-from app.analytics.conversation_queries import ConversationRepository, safe_csv_cell
-from app.analytics.queries import AnalyticsFilters
-from app.analytics.store import TURN_COLUMNS, ensure_analytics_schema, write_turn
+from app.analytics.queries import AnalyticsQueries
+from app.analytics.queries.base import AnalyticsFilters
+from app.analytics.queries.conversations import ConversationRepository, safe_csv_cell
+from app.analytics.schema import TURN_COLUMNS, ensure_analytics_schema
+from app.analytics.store import write_turn
 
 OFFSET = 240
 QUERY = {"start_date": "2026-10-01", "end_date": "2026-10-07"}
@@ -222,13 +224,13 @@ def _client(db_path) -> TestClient:
     def repository():
         conn = sqlite3.connect(db_path)
         try:
-            yield ConversationRepository(conn, OFFSET)
+            yield AnalyticsQueries.on(conn, OFFSET)
         finally:
             conn.close()
 
     app = FastAPI()
     app.include_router(analytics_router.router, prefix="/api/chatbot")
-    app.dependency_overrides[analytics_router.get_repository] = repository
+    app.dependency_overrides[analytics_router.get_queries] = repository
     app.dependency_overrides[analytics_router.get_db_path] = lambda: db_path
     app.dependency_overrides[auth.get_current_user] = lambda: {"email": "user@example.com"}
     return TestClient(app)
@@ -360,3 +362,21 @@ def test_refresh_keeps_only_access_claims(monkeypatch):
     body = TestClient(api.app).post("/api/chatbot/auth/refresh").json()
     assert "roles" not in body
     assert captured["claims"] == {"access": {"pam": "x"}}
+
+
+def test_detail_counts_stored_calls_when_step_json_has_none(db_path):
+    """A step whose detail JSON lost its call list still reports the calls stored for it."""
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("UPDATE chatbot_step_analytics SET step_detail_json = NULL WHERE turn_id = 'c1'")
+        step_id = conn.execute(
+            "SELECT step_id FROM chatbot_step_analytics WHERE turn_id = 'c1' AND model_name IS NOT NULL ORDER BY step_order"
+        ).fetchone()[0]
+        n = conn.execute("SELECT COUNT(*) FROM chatbot_llm_call_analytics WHERE step_id = ?", (step_id,)).fetchone()[0]
+    conn = sqlite3.connect(db_path)
+    try:
+        detail = ConversationRepository(conn, OFFSET).conversation_detail("c1")
+    finally:
+        conn.close()
+    step = next(s for s in detail.steps if s.model_name)
+    assert step.llm_calls == n
+    assert detail.total_cost_usd > 0 and detail.tokens.total == 1000

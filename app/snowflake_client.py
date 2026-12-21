@@ -176,6 +176,33 @@ class SnowflakeClient:
                     self._reset_connection()
                 raise
 
+    def find_employee_attributes(self, email: str, table: str, timeout_seconds: int = 10) -> dict | None:
+        """Name, department and work country of one employee (most common value per email)."""
+        email_text = (email or "").strip()
+        if not email_text:
+            return None
+        if not re.fullmatch(r"[A-Za-z0-9_.$]+", table or ""):
+            raise ValueError(f"Unsafe table name: {table}")
+        sql = (
+            "SELECT MODE(NULLIF(TRIM(EMPLOYEENAME), '')) AS NAME, "
+            "MODE(NULLIF(TRIM(DEPARTMENT), '')) AS DEPARTMENT, "
+            "MODE(NULLIF(TRIM(WORKCOUNTRY), '')) AS WORKCOUNTRY "
+            f"FROM {table} WHERE LOWER(TRIM(EMAILID)) = LOWER(%s)"
+        )
+        with self._lock:
+            conn = self._get_connection()
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(sql, (email_text,), timeout=timeout_seconds)
+                    row = cur.fetchone()
+            except snowflake.connector.errors.Error:
+                if conn.is_closed():
+                    self._reset_connection()
+                raise
+        if not row or not any(row):
+            return None
+        return {"name": row[0], "department": row[1], "work_country": row[2]}
+
     def fetch_distinct_companies(self, table_name: str, user_email: str, max_rows: int = 1000) -> list[str]:
         email_text = (user_email or "").strip()
         if not email_text:

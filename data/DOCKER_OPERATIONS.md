@@ -111,6 +111,7 @@ sudo docker run -d \
   --name distribution-db-chatbot \
   --network host \
   --env-file .env \
+  -v "$PWD/.env:/app/.env:ro" \
   -v "$PWD/data:/app/data" \
   -v "$PWD/credentials:/app/credentials:ro" \
   --restart unless-stopped \
@@ -119,6 +120,21 @@ sudo docker run -d \
 
 The `data` bind mount preserves Chroma data, vector data, schemas, and chat
 history outside the backend container. Credentials are mounted read-only.
+
+`--env-file` is read only when the container is created. The extra read-only
+`.env` mount lets the running app see later edits to the settings it re-reads
+(the Cloud Billing API key for automatic price updates), without a restart.
+
+Before replacing the container, back up the databases:
+
+```bash
+mkdir -p "data/backups/$(date +%Y%m%d-%H%M%S)"
+sudo docker stop -t 60 distribution-db-chatbot   # running chats finish, analytics are flushed
+find data -path data/backups -prune -o -name '*.db*' -print   # the files to copy
+```
+
+Copy those files into the new `data/backups/<timestamp>/` folder before removing
+the old container.
 
 ## Start the backend with settings from AWS Secrets Manager
 
@@ -142,53 +158,6 @@ aws secretsmanager describe-secret --secret-id <ARN> --region eu-west-1
 
 Use `describe-secret`, not `get-secret-value`, so the values are not printed.
 
-## Safe redeploy (recommended)
-
-`scripts/deploy.sh` replaces the backend container without risking the SQLite
-data (chat history, user profiles, usage analytics). Run it from the repository
-root:
-
-```bash
-DRY_RUN=1 DOCKER="sudo docker" bash scripts/deploy.sh   # shows every step, changes nothing
-DOCKER="sudo docker" bash scripts/deploy.sh
-```
-
-It:
-
-1. Refuses to run if `./data` is missing, because the database lives there.
-2. Builds the new image while the old container keeps serving users. A failed
-   build leaves the old container untouched.
-3. Stops the old container with a 60-second grace period, so running chats
-   finish and usage analytics are flushed. Anything not yet written is kept in
-   `analytics_journal/` and replayed by the new container.
-4. Backs up every `.db` file in `./data` to `data/backups/<timestamp>/`,
-   checks the copies, and keeps the newest 7.
-5. Starts the new container with the same `data` and `credentials` mounts.
-6. Waits for `/health`. If the new container does not become healthy, it puts
-   the old container back and exits with an error.
-
-Settings (all optional, set before the command):
-
-| Variable | Default | Use |
-| --- | --- | --- |
-| `DOCKER` | `docker` | `"sudo docker"` on the VM |
-| `IMAGE_SOURCE` | `build` | `pull` to use an image from the registry, `none` to use `IMAGE` as is |
-| `IMAGE` | `distribution-db-chatbot:latest` | Image to run, e.g. `ghcr.io/...:development` with `IMAGE_SOURCE=pull` |
-| `ENV_FILE` | empty | `.env` when settings come from a file instead of AWS Secrets Manager |
-| `APP_SECRETS_NAME` | empty | Secret ARN, if the image was not built with it |
-| `EXTRA_RUN_ARGS` | empty | Any other `docker run` options the current container uses |
-| `KEEP_BACKUPS` | `7` | Number of backups to keep |
-| `STOP_TIMEOUT` | `60` | Seconds for running chats to finish |
-
-Before the first use, compare the dry-run `docker run` line with the command
-that started the current container (`sudo docker inspect distribution-db-chatbot`)
-and add anything missing with `EXTRA_RUN_ARGS`.
-
-The container also refuses to start when the database folder is not on a
-mounted volume, and logs `Refusing to start: ... is not on a mounted volume`.
-This prevents a run without `-v "$PWD/data:/app/data"` from silently losing the
-data on the next redeploy. Set `ALLOW_EPHEMERAL_DATA=1` only for throwaway tests.
-
 ## Rebuild and replace the backend
 
 Build first, then replace only the backend container:
@@ -201,6 +170,7 @@ sudo docker run -d \
   --name distribution-db-chatbot \
   --network host \
   --env-file .env \
+  -v "$PWD/.env:/app/.env:ro" \
   -v "$PWD/data:/app/data" \
   -v "$PWD/credentials:/app/credentials:ro" \
   --restart unless-stopped \
